@@ -2,13 +2,18 @@ import type { Dish, Item, WeekState } from "./types";
 
 export interface Headcount {
   count: number;      // convives retenus pour les quantités
-  names: string[];    // membres qui ont coché « je mange ici »
+  names: string[];    // membres qui ont coché « Je mange ici »
   guests: number;     // invités ajoutés
-  estimated: boolean; // utilise la valeur par défaut de la semaine
-  custom: boolean;    // ajustement ponctuel sur ce repas
+  estimated: boolean; // personne n'a encore coché : utilise la valeur par défaut
+  custom: boolean;    // ajustement ponctuel ou présences cochées
 }
 
-/** Nombre de convives sur un créneau : ajustement ponctuel > présences cochées > défaut de la semaine. */
+/**
+ * Nombre de convives sur un créneau :
+ * 1. Si des membres ont coché leur présence ou s'il y a des invités : membres + invités.
+ * 2. Sinon, si un ajustement manuel (`slot.people`) est défini : `slot.people`.
+ * 3. Sinon : estimation par défaut de la semaine (`default_people`).
+ */
 export function headcount(state: WeekState, slotId: string | null): Headcount {
   const slot = state.slots.find((s) => s.id === slotId);
   if (!slot) {
@@ -16,17 +21,8 @@ export function headcount(state: WeekState, slotId: string | null): Headcount {
   }
   const names = state.attendance.filter((a) => a.slot_id === slot.id).map((a) => a.name);
   const guests = slot.guests ?? 0;
-
-  if (slot.people != null && slot.people > 0) {
-    return {
-      count: slot.people,
-      names,
-      guests,
-      estimated: false,
-      custom: slot.people !== state.week.default_people,
-    };
-  }
   const checkedCount = names.length + guests;
+
   if (checkedCount > 0) {
     return {
       count: checkedCount,
@@ -36,10 +32,28 @@ export function headcount(state: WeekState, slotId: string | null): Headcount {
       custom: checkedCount !== state.week.default_people,
     };
   }
+  if (slot.people != null && slot.people > 0) {
+    return {
+      count: slot.people,
+      names: [],
+      guests: 0,
+      estimated: false,
+      custom: slot.people !== state.week.default_people,
+    };
+  }
   return { count: state.week.default_people, names: [], guests: 0, estimated: true, custom: false };
 }
 
 export const dishPeople = (state: WeekState, dish: Dish) => headcount(state, dish.slot_id).count;
+
+/** Texte lisible des convives présents sur un créneau. */
+export function eatersLabel(h: Headcount): string {
+  if (h.names.length === 0 && h.guests === 0) {
+    return h.estimated ? `Estimation (${h.count} pers.)` : `${h.count} pers.`;
+  }
+  const g = h.guests ? `${h.guests} invité${h.guests > 1 ? "s" : ""}` : "";
+  return [h.names.join(", "), g].filter(Boolean).join(" + ");
+}
 
 /** Nom du plat : nom saisi par l'utilisateur, sinon liste de ses ingrédients. */
 export function dishTitle(state: WeekState, dish: Dish): string {

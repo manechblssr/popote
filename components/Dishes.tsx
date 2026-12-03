@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import { dishTitle } from "@/lib/compute";
 import {
-  CATEGORIES, DAYS, MEALS, UNITS, fmtAmount, guessCategory, nameKey,
+  CATEGORIES, DAYS, MEALS, UNITS, dayLabel, fmtAmount, guessCategory, nameKey,
   type Category, type Dish, type DraftIngredient, type LibraryDish, type WeekState,
 } from "@/lib/types";
 import type { Mutate } from "./App";
@@ -233,7 +233,21 @@ function IngredientSearch({
   );
 }
 
-export default function Dishes({ state, mutate, onNext }: { state: WeekState; mutate: Mutate; onNext: () => void }) {
+export default function Dishes({
+  state,
+  horizon,
+  weekIdx,
+  onSelectWeek,
+  mutate,
+  onNext,
+}: {
+  state: WeekState;
+  horizon: WeekState[];
+  weekIdx: 0 | 1 | 2;
+  onSelectWeek: (idx: 0 | 1 | 2) => void;
+  mutate: Mutate;
+  onNext: () => void;
+}) {
   const catalog = useIngredientCatalog(state);
   const [name, setName] = useState("");
   const [draft, setDraft] = useState<DraftRow[]>([]);
@@ -293,6 +307,22 @@ export default function Dishes({ state, mutate, onNext }: { state: WeekState; mu
 
   return (
     <div className="stack">
+      <div className="week-strip" role="tablist" aria-label="Semaine cible">
+        {horizon.map((w, idx) => (
+          <button
+            key={w.week.week_start}
+            type="button"
+            role="tab"
+            aria-selected={weekIdx === idx}
+            className={weekIdx === idx ? "week-chip on" : "week-chip"}
+            onClick={() => onSelectWeek(idx as 0 | 1 | 2)}
+          >
+            <span>Semaine {idx + 1}</span>
+            <small>Ven. {dayLabel(w.week.week_start, 0)}</small>
+          </button>
+        ))}
+      </div>
+
       <section className="card" ref={formRef}>
         <div className="row-between">
           <h2>Nouveau plat</h2>

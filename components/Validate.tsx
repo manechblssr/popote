@@ -5,14 +5,32 @@ import { visibleWeekItems } from "@/lib/compute";
 import { dayLabel, type WeekState } from "@/lib/types";
 import { IconCheck, IconSend } from "./Icons";
 
-export default function Validate({ state, onValidated }: { state: WeekState; onValidated?: () => void }) {
+export default function Validate({
+  state,
+  horizon,
+  onValidated,
+}: {
+  state: WeekState;
+  horizon: WeekState[];
+  onValidated?: () => void;
+}) {
+  const [scope, setScope] = useState<"one" | "all">("all");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
 
-  const activeIds = new Set(state.slots.filter((s) => s.active).map((s) => s.id));
-  const plannedCount = state.dishes.filter((d) => d.slot_id && activeIds.has(d.slot_id)).length;
-  const toBuyCount = visibleWeekItems(state).filter((i) => i.source === "courses" && !i.checked).length;
+  const targets = scope === "all" && horizon.length === 3 ? horizon : [state];
+  const plannedCount = targets.reduce((acc, w) => {
+    const activeIds = new Set(w.slots.filter((s) => s.active).map((s) => s.id));
+    return acc + w.dishes.filter((d) => d.slot_id && activeIds.has(d.slot_id)).length;
+  }, 0);
+  const toBuyCount = targets.reduce(
+    (acc, w) => acc + visibleWeekItems(w).filter((i) => i.source === "courses" && !i.checked).length,
+    0,
+  );
+
+  const firstWeek = targets[0].week.week_start;
+  const lastWeek = targets[targets.length - 1].week.week_start;
 
   async function send() {
     setBusy(true);
@@ -20,7 +38,7 @@ export default function Validate({ state, onValidated }: { state: WeekState; onV
     setErr("");
     const { ok, data } = await api<{ ok: boolean }>("/api/plan/validate", {
       method: "POST",
-      body: { week: state.week.week_start },
+      body: { week: firstWeek, scope },
     });
     setBusy(false);
     if (ok) {
@@ -33,10 +51,14 @@ export default function Validate({ state, onValidated }: { state: WeekState; onV
   }
 
   return (
-    <section className="validate-card" aria-label="Validation hebdomadaire">
-      <div className="row-between">
+    <section className="validate-card" aria-label="Validation Telegram">
+      <div className="row-between" style={{ flexWrap: "wrap" }}>
         <div>
-          <h2>Semaine du {dayLabel(state.week.week_start, 0)} au {dayLabel(state.week.week_start, 6)}</h2>
+          <h2>
+            {scope === "all"
+              ? `3 semaines · Ven. ${dayLabel(firstWeek, 0)} au Jeu. ${dayLabel(lastWeek, 6)}`
+              : `Semaine · Ven. ${dayLabel(firstWeek, 0)} au Jeu. ${dayLabel(firstWeek, 6)}`}
+          </h2>
           <p className="muted">
             {plannedCount} plat{plannedCount > 1 ? "s" : ""} · {toBuyCount} article{toBuyCount > 1 ? "s" : ""} à acheter
           </p>
@@ -49,6 +71,31 @@ export default function Validate({ state, onValidated }: { state: WeekState; onV
         )}
       </div>
 
+      {horizon.length === 3 && (
+        <div className="segmented" style={{ background: "rgba(255,255,255,0.12)" }} role="radiogroup" aria-label="Portée de l'envoi">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={scope === "all"}
+            className={scope === "all" ? "on" : ""}
+            style={scope === "all" ? undefined : { color: "rgba(255,255,255,0.8)" }}
+            onClick={() => setScope("all")}
+          >
+            Les 3 semaines
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={scope === "one"}
+            className={scope === "one" ? "on" : ""}
+            style={scope === "one" ? undefined : { color: "rgba(255,255,255,0.8)" }}
+            onClick={() => setScope("one")}
+          >
+            Cette semaine
+          </button>
+        </div>
+      )}
+
       <button
         type="button"
         className={done ? "btn btn-ok btn-lg btn-block" : "btn btn-primary btn-lg btn-block"}
@@ -60,8 +107,10 @@ export default function Validate({ state, onValidated }: { state: WeekState; onV
           {busy
             ? "Envoi sur Telegram…"
             : done
-              ? "Semaine envoyée sur Telegram"
-              : "Valider la semaine et envoyer sur Telegram"}
+              ? "Envoyé sur Telegram"
+              : scope === "all"
+                ? "Valider les 3 semaines et envoyer sur Telegram"
+                : "Valider la semaine et envoyer sur Telegram"}
         </span>
       </button>
 

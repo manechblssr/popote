@@ -251,17 +251,17 @@ export function guessCategory(name: string): Category {
   return "autre";
 }
 
-/** Semaine standard du Lundi au Dimanche. */
-export const DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+/** Semaine Popote : du vendredi soir au jeudi. */
+export const DAYS = ["Vendredi", "Samedi", "Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi"];
 export const MEALS: Record<Meal, string> = { lunch: "Midi", dinner: "Soir" };
 export const UNITS = [
   "", "g", "kg", "ml", "cl", "L", "pièce", "tranche", "c. à s.", "c. à c.", "pincée", "gousse", "cube", "boîte", "paquet", "botte",
 ];
 
-/** Lundi (YYYY-MM-DD) de la semaine contenant `d`, en heure locale. */
+/** Vendredi (YYYY-MM-DD) qui ouvre la semaine Popote contenant `d`, en heure locale. */
 export function weekStartOf(d: Date = new Date()): string {
   const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  x.setDate(x.getDate() - ((x.getDay() + 2) % 7));
   return isoDate(x);
 }
 
@@ -281,23 +281,14 @@ function parseIso(iso: string): Date | null {
   return x.getDate() === d ? x : null;
 }
 
-/** Vérifie que la date est bien un lundi (début de semaine). */
+/** Vérifie que la date est bien un vendredi (début de semaine Popote). */
 export function isWeekStart(iso: string): boolean {
-  return parseIso(iso)?.getDay() === 1;
-}
-
-/** Lundi suivant strictement la date `iso` (ex. vendredi → lundi suivant = +3 jours). */
-export function nextMondayAfter(iso: string): string {
-  const d = parseIso(iso);
-  if (!d) return weekStartOf();
-  const dow = d.getDay(); // 0=dim, 1=lun, ..., 5=ven, 6=sam
-  const delta = dow === 1 ? 7 : (8 - dow) % 7;
-  return addDays(iso, delta);
+  return parseIso(iso)?.getDay() === 5;
 }
 
 /** Jour de la semaine réel (0 = dimanche) du jour `day` d'une semaine commençant à `weekStart`. */
 export function weekdayOf(weekStart: string, day: number): number {
-  return ((parseIso(weekStart)?.getDay() ?? 1) + day) % 7;
+  return ((parseIso(weekStart)?.getDay() ?? 5) + day) % 7;
 }
 
 export function dayName(weekStart: string, day: number): string {

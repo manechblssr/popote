@@ -1,11 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   CATEGORIES, DEFAULT_STAPLES, MEALS, addDays as addDaysIso, dayLabel, dayName, fmtQty,
-  guessCategory, isCategory, isTheme, isWeekStart, nameKey, nextMondayAfter, normalizeCategory,
+  guessCategory, isCategory, isTheme, isWeekStart, nameKey, normalizeCategory,
   weekStartOf, weekdayOf,
   type Category, type WeekState,
 } from "../../lib/types";
-import { dishTitle, excludedFor, headcount, ingredientPeople, neededByItem, visibleWeekItems } from "../../lib/compute";
+import { dishTitle, eatersLabel, excludedFor, headcount, ingredientPeople, neededByItem, visibleWeekItems } from "../../lib/compute";
 
 export interface Env {
   FAMILY: DurableObjectNamespace<Family>;
@@ -235,6 +235,11 @@ export class Family extends DurableObject<Env> {
           await this.member(req);
           return json(this.state(this.weekParam(url.searchParams.get("week"))));
         }
+        case "GET /api/horizon": {
+          await this.member(req);
+          const base = this.weekParam(url.searchParams.get("week"));
+          return json({ weeks: [0, 7, 14].map((n) => this.state(addDaysIso(base, n))) });
+        }
         case "POST /api/plan/validate": return await this.validatePlan(req);
         case "POST /internal/friday": return await this.fridayRecap(false);
         case "POST /api/cron/friday": {
@@ -378,16 +383,14 @@ export class Family extends DurableObject<Env> {
       return json({ ok: true });
     }
 
-    // « /recap » : récap de la semaine à venir (lundi suivant → dimanche suivant) à la demande
+    // « /recap » : récap de la semaine en cours (vendredi soir → jeudi)
     if (msg?.text && /^\/recap\b/.test(msg.text)) {
       const plan = (this.env.TELEGRAM_PLAN_CHAT_ID ?? "").trim();
       const allowed = [this.admin, plan].filter(Boolean);
       if (allowed.includes(String(msg.chat?.id)) || allowed.includes(String(msg.from?.id))) {
         const parts = this.parisNowParts();
         const todayIso = `${parts.year}-${parts.month}-${parts.day}`;
-        const week = parts.weekday === "Fri" || parts.weekday === "Sat" || parts.weekday === "Sun"
-          ? nextMondayAfter(todayIso)
-          : weekStartOf(new Date(`${todayIso}T12:00:00Z`));
+        const week = weekStartOf(new Date(`${todayIso}T12:00:00Z`));
         for (const text of Family.chunks(`📋 <b>Récap de la semaine</b>\n\n${this.weekReport(week)}`)) {
           await this.tg("sendMessage", { chat_id: msg.chat.id, parse_mode: "HTML", text });
         }
@@ -466,9 +469,9 @@ export class Family extends DurableObject<Env> {
     }
   }
 
-  /* ---------------- Données de la semaine (Lundi → Dimanche) ---------------- */
+  /* ---------------- Données de la semaine (Vendredi soir → Jeudi) ---------------- */
   weekParam(v: unknown) {
-    if (typeof v !== "string" || !isWeekStart(v)) throw new Bad("Semaine invalide (doit commencer un lundi)");
+    if (typeof v !== "string" || !isWeekStart(v)) throw new Bad("Semaine invalide (doit commencer un vendredi)");
     return v;
   }
 
@@ -484,7 +487,11 @@ export class Family extends DurableObject<Env> {
     const id = uuid();
     this.sql.exec("INSERT INTO weeks (id, week_start, default_people, configured) VALUES (?, ?, ?, 1)", id, weekStart, prev?.default_people ?? 4);
     for (let i = 0; i < 14; i++) {
-      this.sql.exec("INSERT INTO slots (id, week_id, day, meal) VALUES (?, ?, ?, ?)", uuid(), id, i >> 1, i % 2 ? "dinner" : "lunch");
+      const day = i >> 1;
+      const meal = i % 2 ? "dinner" : "lunch";
+      // La semaine commence le vendredi soir : vendredi midi est inactif par défaut
+      const active = day === 0 && meal === "lunch" ? 0 : 1;
+      this.sql.exec("INSERT INTO slots (id, week_id, day, meal, active) VALUES (?, ?, ?, ?, ?)", uuid(), id, day, meal, active);
     }
     week = this.one("SELECT * FROM weeks WHERE id = ?", id)!;
     return week;
@@ -585,12 +592,14 @@ export class Family extends DurableObject<Env> {
               const item = st.items.find((x) => x.id === ing.item_id);
               if (!item) return "";
               const q = ing.qty_per_person ? qtyText(ing.qty_per_person * ingredientPeople(st, d, ing.id), item.unit) : "";
-              return `${esc(item.name)}${q ? ` <b>${q}</b>` : ""}`;
+              const sauf = excludedFor(st, d, ing.id);
+              return `${esc(item.name)}${q ? ` <b>${q}</b>` : ""}${sauf.length ? ` <i>(sauf ${esc(sauf.join(", "))})</i>` : ""}`;
             })
             .filter(Boolean);
           inner.push(parts.length ? `<b>${title}</b>\n${parts.join(" · ")}` : `<b>${title}</b>`);
         }
         if (!dishes.length) inner.push("<i>Aucun plat assigné</i>");
+        inner.push(`<i>👥 ${esc(eatersLabel(h))}</i>`);
         dayLines.push(
           `${s.meal === "lunch" ? "☀️" : "🌙"} <b>${MEALS[s.meal]}</b> · ${h.count} pers.`,
           `<blockquote>${inner.join("\n")}</blockquote>`,
@@ -630,7 +639,7 @@ export class Family extends DurableObject<Env> {
 
   /**
    * Cron hebdomadaire : chaque vendredi à 16h00 (Europe/Paris).
-   * Envoie UNIQUEMENT la semaine à venir (lundi suivant → dimanche suivant).
+   * Envoie UNIQUEMENT la semaine qui démarre ce vendredi soir (vendredi soir → jeudi).
    */
   async fridayRecap(force = false) {
     const parts = this.parisNowParts();
@@ -641,42 +650,56 @@ export class Family extends DurableObject<Env> {
     if (!chat || !this.botToken) return json({ skipped: "bot non configuré" });
 
     const todayIso = `${parts.year}-${parts.month}-${parts.day}`;
-    // Uniquement la semaine à venir : du lundi suivant au dimanche suivant
-    const nextWeek = nextMondayAfter(todayIso);
-    const key = `friday_recap_${nextWeek}`;
+    // Ce vendredi ouvre la semaine à venir (vendredi soir → jeudi)
+    const upcomingWeek = isWeekStart(todayIso) ? todayIso : weekStartOf(new Date(`${todayIso}T12:00:00Z`));
+    const key = `friday_recap_${upcomingWeek}`;
     if (!force && this.one("SELECT key FROM meta WHERE key = ?", key)) {
-      return json({ skipped: "déjà envoyé", week: nextWeek });
+      return json({ skipped: "déjà envoyé", week: upcomingWeek });
     }
 
     const header = `🔔 <b>Rappel du vendredi — Semaine à venir</b>`;
     let sent = 0;
-    for (const text of Family.chunks(`${header}\n\n${this.weekReport(nextWeek)}`)) {
+    for (const text of Family.chunks(`${header}\n\n${this.weekReport(upcomingWeek)}`)) {
       if ((await this.tg("sendMessage", { chat_id: chat, parse_mode: "HTML", text })).ok) sent++;
     }
     if (sent > 0) {
       this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, now());
     }
-    console.log(JSON.stringify({ level: "info", event: "friday_recap", todayIso, nextWeek, sent }));
-    return json({ ok: sent > 0, week: nextWeek, sent });
+    console.log(JSON.stringify({ level: "info", event: "friday_recap", todayIso, upcomingWeek, sent }));
+    return json({ ok: sent > 0, week: upcomingWeek, sent });
   }
 
-  /** Bouton « Valider la semaine et envoyer sur Telegram » : envoie uniquement la semaine validée. */
+  /** Bouton « Valider et envoyer sur Telegram » : 1 semaine ou les 3 semaines du planning. */
   async validatePlan(req: Request) {
     const dev = await this.member(req);
     const b = (await req.json().catch(() => ({}))) as Body;
-    const week = this.weekParam(b.week);
+    const first = this.weekParam(b.week);
+    const allThree = b.scope === "all";
     const chat = (this.env.TELEGRAM_PLAN_CHAT_ID ?? "").trim() || this.admin;
     if (!chat || !this.botToken) throw new Bad("Le bot Telegram n'est pas configuré.", 503);
 
-    const header = `✅ <b>Semaine validée par ${esc(String(dev.name))}</b>`;
-    for (const text of Family.chunks(`${header}\n\n${this.weekReport(week)}`)) {
-      const r = await this.tg("sendMessage", { chat_id: chat, parse_mode: "HTML", text });
-      if (!r.ok) throw new Bad("Telegram n'a pas accepté le message, réessayez.", 502);
+    const weeks = allThree ? [0, 7, 14].map((n) => addDaysIso(first, n)) : [first];
+    if (allThree) {
+      const head = await this.tg("sendMessage", {
+        chat_id: chat,
+        parse_mode: "HTML",
+        text: `✅ <b>Planning 3 semaines validé par ${esc(String(dev.name))}</b>\n<i>Du ven. ${dayLabel(first, 0)} au jeu. ${dayLabel(weeks[2], 6)}</i>`,
+      });
+      if (!head.ok) throw new Bad("Telegram n'a pas accepté le message, réessayez.", 502);
     }
     const at = now();
-    this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `validated_${week}`, JSON.stringify({ by: String(dev.name), at }));
-    this.notifyFamily(week);
-    return json({ ok: true, week, validated: { by: String(dev.name), at } });
+    for (const week of weeks) {
+      const bodyText = allThree
+        ? this.weekReport(week)
+        : `✅ <b>Semaine validée par ${esc(String(dev.name))}</b>\n\n${this.weekReport(week)}`;
+      for (const text of Family.chunks(bodyText)) {
+        const r = await this.tg("sendMessage", { chat_id: chat, parse_mode: "HTML", text });
+        if (!r.ok) throw new Bad("Telegram n'a pas accepté le message, réessayez.", 502);
+      }
+      this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `validated_${week}`, JSON.stringify({ by: String(dev.name), at }));
+      this.notifyFamily(week);
+    }
+    return json({ ok: true, weeks, validated: { by: String(dev.name), at } });
   }
 
   /* ---------------- Bibliothèque & helpers plats ---------------- */
@@ -942,7 +965,7 @@ export class Family extends DurableObject<Env> {
       }
       case "slots.preset":
         if (b.preset === "dinner") return this.sql.exec("UPDATE slots SET active = CASE meal WHEN 'dinner' THEN 1 ELSE 0 END WHERE week_id = ?", w);
-        return this.sql.exec("UPDATE slots SET active = 1 WHERE week_id = ?", w);
+        return this.sql.exec("UPDATE slots SET active = CASE WHEN day = 0 AND meal = 'lunch' THEN 0 ELSE 1 END WHERE week_id = ?", w);
       case "slot.update": {
         const f: Record<string, SqlStorageValue> = {};
         if (typeof b.active === "boolean") f.active = b.active ? 1 : 0;

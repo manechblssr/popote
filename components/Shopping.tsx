@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import { neededByItem, visibleWeekItems } from "@/lib/compute";
 import {
-  CATEGORIES, UNITS, fmtAmount, guessCategory, nameKey,
+  CATEGORIES, UNITS, dayLabel, fmtAmount, guessCategory, nameKey,
   type Category, type IngredientMemory, type Item, type Source, type WeekState,
 } from "@/lib/types";
 import type { Mutate } from "./App";
@@ -17,7 +17,21 @@ function amountOf(item: Item, people: number, needed?: number): string {
   return needed ? fmtAmount(needed, item.unit) : "";
 }
 
-export default function Shopping({ state, mutate, onValidated }: { state: WeekState; mutate: Mutate; onValidated?: () => void }) {
+export default function Shopping({
+  state,
+  horizon,
+  weekIdx,
+  onSelectWeek,
+  mutate,
+  onValidated,
+}: {
+  state: WeekState;
+  horizon: WeekState[];
+  weekIdx: 0 | 1 | 2;
+  onSelectWeek: (idx: 0 | 1 | 2) => void;
+  mutate: Mutate;
+  onValidated?: () => void;
+}) {
   const needed = useMemo(() => neededByItem(state), [state]);
   const visible = useMemo(() => visibleWeekItems(state), [state]);
 
@@ -53,6 +67,22 @@ export default function Shopping({ state, mutate, onValidated }: { state: WeekSt
 
   return (
     <div className="stack">
+      {/* Choix de la semaine parmi les 3 semaines */}
+      <div className="week-strip" role="tablist" aria-label="Semaine des courses">
+        {horizon.map((w, idx) => (
+          <button
+            key={w.week.week_start}
+            type="button"
+            role="tab"
+            aria-selected={weekIdx === idx}
+            className={weekIdx === idx ? "week-chip on" : "week-chip"}
+            onClick={() => onSelectWeek(idx as 0 | 1 | 2)}
+          >
+            <span>Semaine {idx + 1}</span>
+            <small>Ven. {dayLabel(w.week.week_start, 0)}</small>
+          </button>
+        ))}
+      </div>
       {/* Bascule Marché / Placard */}
       <div className="row-between" style={{ flexWrap: "wrap" }}>
         <div className="segmented" role="tablist" aria-label="Liste">
@@ -152,7 +182,7 @@ export default function Shopping({ state, mutate, onValidated }: { state: WeekSt
       )}
 
       {/* Validation finale et envoi Telegram */}
-      <Validate state={state} onValidated={onValidated} />
+      <Validate state={state} horizon={horizon} onValidated={onValidated} />
     </div>
   );
 }
