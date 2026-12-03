@@ -26,7 +26,6 @@ export default function Login({ initial, onApproved }: { initial: Access; onAppr
     else if (data.status === "unknown") setPhase("form");
   }, [name, onApproved]);
 
-  // Attente : signal temps réel dès la décision sur Telegram + vérification de secours toutes les 5 s
   useEffect(() => {
     if (phase !== "pending") return;
     const close = live((m) => { if (m.type === "status") check(); });
@@ -48,32 +47,47 @@ export default function Login({ initial, onApproved }: { initial: Access; onAppr
 
   return (
     <main className="gate">
-      <div className="gate-brand" aria-hidden>Popote</div>
-      {phase === "form" && (
-        <form onSubmit={submit} className="gate-form">
-          <h1>Qui est à table&nbsp;?</h1>
-          <label htmlFor="name" className="sr-only">Votre prénom</label>
-          <input id="name" className="input input-xl" autoFocus autoComplete="given-name" placeholder="Votre prénom"
-            value={name} onChange={(e) => setName(e.target.value)} maxLength={40} required />
-          {error && <p className="error" role="alert">{error}</p>}
-          <button className="btn btn-primary btn-block" disabled={busy || !name.trim()}>{busy ? "Envoi…" : "Entrer"}</button>
-        </form>
-      )}
-      {phase === "pending" && (
-        <section className="gate-form" aria-live="polite">
-          <div className="steam" aria-hidden><span /><span /><span /></div>
-          <h1>Bonjour {name.trim()}</h1>
-          <p className="muted">Votre demande d'accès a été envoyée. Cet écran s'ouvrira tout seul dès qu'elle sera acceptée.</p>
-          <button className="btn btn-ghost" onClick={() => setPhase("form")}>Changer de prénom</button>
-        </section>
-      )}
-      {phase === "rejected" && (
-        <section className="gate-form" aria-live="polite">
-          <h1>Accès refusé</h1>
-          <p className="muted">La demande{name.trim() ? ` pour « ${name.trim()} »` : ""} a été refusée sur cet appareil.</p>
-          <button className="btn btn-ghost" onClick={() => setPhase("form")}>Essayer un autre prénom</button>
-        </section>
-      )}
+      <div className="gate-card">
+        <div className="gate-brand" aria-hidden="true">Popote</div>
+        {phase === "form" && (
+          <form onSubmit={submit} className="gate-form">
+            <h1 className="gate-title">Qui est à table&nbsp;?</h1>
+            <div className="field">
+              <label htmlFor="name" className="field-label">Prénom</label>
+              <input
+                id="name"
+                className="input input-xl"
+                autoFocus
+                autoComplete="given-name"
+                placeholder="Ex. Marie"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={40}
+                required
+              />
+            </div>
+            {error && <p className="field-error" role="alert">{error}</p>}
+            <button className="btn btn-primary btn-lg btn-block" disabled={busy || !name.trim()}>
+              {busy ? "Envoi…" : "Entrer"}
+            </button>
+          </form>
+        )}
+        {phase === "pending" && (
+          <section className="gate-form" aria-live="polite">
+            <div className="steam" aria-hidden="true"><span /><span /><span /></div>
+            <h1 className="gate-title">Bonjour {name.trim()}</h1>
+            <p className="muted">Demande envoyée sur Telegram. L'accès s'ouvrira automatiquement dès validation.</p>
+            <button className="btn btn-ghost btn-block" onClick={() => setPhase("form")}>Changer de prénom</button>
+          </section>
+        )}
+        {phase === "rejected" && (
+          <section className="gate-form" aria-live="polite">
+            <h1 className="gate-title">Accès refusé</h1>
+            <p className="muted">La demande{name.trim() ? ` pour « ${name.trim()} »` : ""} a été refusée.</p>
+            <button className="btn btn-ghost btn-block" onClick={() => setPhase("form")}>Essayer un autre prénom</button>
+          </section>
+        )}
+      </div>
     </main>
   );
 }

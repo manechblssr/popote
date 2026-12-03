@@ -1,12 +1,21 @@
 name = "popote-api"
 main = "src/index.ts"
-compatibility_date = "2026-11-01"
+compatibility_date = "2026-12-01"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
 
 [vars]
 # Origines autorisées à appeler l'API (séparées par des virgules)
 ALLOWED_ORIGINS = "https://manechblssr.github.io,http://localhost:3000"
 
-# Vendredi 14 h et 15 h UTC = 16 h à Paris en été ou en hiver (le code ne garde que 16 h, heure de Paris) : récap Telegram
+# Vendredi 14 h et 15 h UTC = 16 h à Paris en été (CEST) et en hiver (CET)
+# Le Worker vérifie l'heure exacte Europe/Paris et envoie uniquement la semaine à venir (lundi → dimanche).
 [triggers]
 crons = ["0 14,15 * * 5"]
 
@@ -18,4 +27,8 @@ class_name = "Family"
 tag = "v1"
 new_sqlite_classes = ["Family"]
 
-# Secrets (wrangler secret put …) : TELEGRAM_BOT_TOKEN, TELEGRAM_ADMIN_CHAT_ID, TELEGRAM_PLAN_CHAT_ID (facultatif)
+# Secrets (wrangler secret put …) :
+# - TELEGRAM_BOT_TOKEN (requis)
+# - TELEGRAM_ADMIN_CHAT_ID (requis)
+# - TELEGRAM_PLAN_CHAT_ID (facultatif : groupe ou canal pour les récaps)
+# - CRON_SECRET (facultatif : pour déclencher /api/cron/friday manuellement par HTTP)

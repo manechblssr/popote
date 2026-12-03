@@ -1,22 +1,36 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, live } from "@/lib/api";
-import { addDays, dayLabel, weekStartOf, type WeekState } from "@/lib/types";
-import Settings from "./Settings";
-import Shopping from "./Shopping";
+import { visibleWeekItems } from "@/lib/compute";
+import { addDays, dayLabel, normalizeCategory, weekStartOf, type WeekState } from "@/lib/types";
 import Dishes from "./Dishes";
+import { IconCalendar, IconCart, IconChevronLeft, IconChevronRight, IconDish } from "./Icons";
 import Planning from "./Planning";
+import Shopping from "./Shopping";
+import { PageSkeleton } from "./ui";
 
-/** Données reçues du serveur rendues sûres : une liste absente ne doit jamais faire planter l'écran. */
 function normalize(d: Partial<WeekState> & { week: WeekState["week"] }): WeekState {
   return {
     week: d.week,
-    slots: (d.slots ?? []).map((s) => ({ ...s, guests: s.guests ?? 0 })),
+    slots: (d.slots ?? []).map((s) => ({ ...s, people: s.people ?? null, guests: s.guests ?? 0 })),
     attendance: d.attendance ?? [],
-    items: (d.items ?? []).map((i) => ({ ...i, category: i.category ?? "autre" })),
+    items: (d.items ?? []).map((i) => ({
+      ...i,
+      manual: i.manual ?? true,
+      category: normalizeCategory(i.category, i.name),
+    })),
     dishes: d.dishes ?? [],
     ingredients: d.ingredients ?? [],
-    recents: d.recents ?? [],
+    recents: (d.recents ?? []).map((r) => ({
+      ...r,
+      qty_per_person: r.qty_per_person ?? null,
+      category: normalizeCategory(r.category, r.name),
+    })),
+    memory: (d.memory ?? d.recents ?? []).map((r) => ({
+      ...r,
+      qty_per_person: r.qty_per_person ?? null,
+      category: normalizeCategory(r.category, r.name),
+    })),
     library: d.library ?? [],
     exclusions: d.exclusions ?? [],
     plan: d.plan ?? [],
@@ -26,18 +40,18 @@ function normalize(d: Partial<WeekState> & { week: WeekState["week"] }): WeekSta
 }
 
 export type Mutate = (op: string, payload?: Record<string, unknown>) => Promise<boolean>;
-type Tab = "semaine" | "courses" | "plats" | "planning";
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: "semaine", label: "Semaine", icon: "M4 6h16M4 12h10M4 18h6" },
-  { id: "courses", label: "Courses", icon: "M5 7h14l-1.5 11h-11zM9 7a3 3 0 0 1 6 0" },
-  { id: "plats", label: "Plats", icon: "M4 12h16a8 8 0 0 1-16 0zM3 12h18M10 6c0-1.5 1.5-1.5 1.5-3M14 6c0-1.5 1.5-1.5 1.5-3" },
-  { id: "planning", label: "Planning", icon: "M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" },
+type Step = "plats" | "planning" | "courses";
+
+const STEPS: { id: Step; num: string; label: string; Icon: typeof IconDish }[] = [
+  { id: "plats", num: "1", label: "Plats", Icon: IconDish },
+  { id: "planning", num: "2", label: "Planning", Icon: IconCalendar },
+  { id: "courses", num: "3", label: "Courses", Icon: IconCart },
 ];
 
 export default function App({ userName, onLogout }: { userName: string; onLogout: () => void }) {
   const [week, setWeek] = useState(() => weekStartOf());
   const [state, setState] = useState<WeekState | null>(null);
-  const [tab, setTab] = useState<Tab | null>(null);
+  const [step, setStep] = useState<Step>("plats");
   const [error, setError] = useState("");
   const [online, setOnline] = useState(true);
   const weekRef = useRef(week);
@@ -54,25 +68,23 @@ export default function App({ userName, onLogout }: { userName: string; onLogout
 
   useEffect(() => { setState(null); load(week); }, [week, load]);
 
-  // Temps réel : chaque modification d'un membre déclenche un rechargement chez les autres
   useEffect(() => {
     const close = live(
       (m) => { if (m.type === "change" && m.week === weekRef.current) load(weekRef.current); },
-      () => load(weekRef.current), // à chaque (re)connexion, on rattrape ce qui a pu être manqué
+      () => load(weekRef.current),
     );
     const refresh = () => { if (document.visibilityState === "visible") load(weekRef.current); };
     document.addEventListener("visibilitychange", refresh);
     return () => { close(); document.removeEventListener("visibilitychange", refresh); };
   }, [load]);
 
-  useEffect(() => {
-    if (state && tab === null) setTab(state.week.configured ? "courses" : "semaine");
-  }, [state, tab]);
-
   const mutate: Mutate = useCallback(async (op, payload = {}) => {
     setError("");
-    const { ok, status, data } = await api<WeekState>("/api/data", { method: "POST", body: { week: weekRef.current, op, ...payload } });
-    if (status === 0) { setOnline(false); setError("Pas de connexion : modification non enregistrée."); return false; }
+    const { ok, status, data } = await api<WeekState>("/api/data", {
+      method: "POST",
+      body: { week: weekRef.current, op, ...payload },
+    });
+    if (status === 0) { setOnline(false); setError("Hors ligne : modification non enregistrée."); return false; }
     if (status === 401) { window.location.reload(); return false; }
     setOnline(true);
     if (!ok) { setError(data.error ?? "Modification impossible."); return false; }
@@ -80,45 +92,103 @@ export default function App({ userName, onLogout }: { userName: string; onLogout
     return true;
   }, []);
 
+  function go(next: Step) {
+    setStep(next);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function logout() {
     if (confirm("Se déconnecter de cet appareil ?")) onLogout();
   }
 
   const current = weekStartOf();
+  const weekTitle = week === current
+    ? "Cette semaine"
+    : week === addDays(current, 7)
+      ? "Semaine prochaine"
+      : week === addDays(current, -7)
+        ? "Semaine dernière"
+        : `Semaine du ${dayLabel(week, 0)}`;
+
+  const counts = state
+    ? {
+        plats: state.dishes.length,
+        planning: state.dishes.filter((d) => d.slot_id && state.slots.some((s) => s.id === d.slot_id && s.active)).length,
+        courses: visibleWeekItems(state).filter((i) => i.source === "courses" && !i.checked).length,
+      }
+    : { plats: 0, planning: 0, courses: 0 };
+
   return (
     <div className="shell">
       <header className="topbar">
-        <button className="iconbtn" aria-label="Semaine précédente" onClick={() => setWeek(addDays(week, -7))}>‹</button>
-        <div className="weekname">
-          <strong>{week === current ? "Cette semaine" : week === addDays(current, 7) ? "Semaine prochaine" : `Semaine du ${dayLabel(week, 0)}`}</strong>
-          <span>{dayLabel(week, 0)} – {dayLabel(week, 6)}</span>
+        <div className="topbar-inner">
+          <div className="brand-mark" aria-hidden="true">
+            Popote<span className="brand-dot" />
+          </div>
+
+          <div className="week-nav">
+            <button type="button" className="icon-btn" aria-label="Semaine précédente" onClick={() => setWeek(addDays(week, -7))}>
+              <IconChevronLeft size={20} />
+            </button>
+            <div className="week-label">
+              <strong>{weekTitle}</strong>
+              <span>Lun. {dayLabel(week, 0)} – Dim. {dayLabel(week, 6)}</span>
+            </div>
+            <button type="button" className="icon-btn" aria-label="Semaine suivante" onClick={() => setWeek(addDays(week, 7))}>
+              <IconChevronRight size={20} />
+            </button>
+          </div>
+
+          <button type="button" className="avatar" onClick={logout} aria-label={`${userName} — Se déconnecter`}>
+            {userName.slice(0, 1).toUpperCase()}
+          </button>
         </div>
-        <button className="iconbtn" aria-label="Semaine suivante" onClick={() => setWeek(addDays(week, 7))}>›</button>
-        <button className="avatar" onClick={logout} aria-label={`Connecté : ${userName}. Se déconnecter`}>{userName.slice(0, 1).toUpperCase()}</button>
+
+        <nav className="stepbar-wrap" aria-label="Étapes de la semaine">
+          <div className="stepbar">
+            {STEPS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className={step === s.id ? "step-pill on" : "step-pill"}
+                aria-current={step === s.id ? "step" : undefined}
+                onClick={() => go(s.id)}
+              >
+                <span className="step-num">{s.num}</span>
+                <span>{s.label}</span>
+                {state && counts[s.id] > 0 && <span className="step-badge">{counts[s.id]}</span>}
+              </button>
+            ))}
+          </div>
+        </nav>
       </header>
 
-      {!online && <div className="banner">Hors ligne : les modifications ne sont pas enregistrées.</div>}
+      {!online && <div className="banner">Hors ligne — modifications non enregistrées.</div>}
       {error && <div className="banner banner-error" role="alert" onClick={() => setError("")}>{error}</div>}
 
       <main className="content">
-        {!state || !tab ? (
-          <div className="loading" aria-busy>Chargement de la semaine…</div>
-        ) : tab === "semaine" ? (
-          <Settings state={state} mutate={mutate} me={userName} onDone={() => setTab("courses")} />
-        ) : tab === "courses" ? (
-          <Shopping state={state} mutate={mutate} />
-        ) : tab === "plats" ? (
-          <Dishes state={state} mutate={mutate} me={userName} />
+        {!state ? (
+          <PageSkeleton />
+        ) : step === "plats" ? (
+          <Dishes state={state} mutate={mutate} onNext={() => go("planning")} />
+        ) : step === "planning" ? (
+          <Planning state={state} mutate={mutate} onGoDishes={() => go("plats")} onNext={() => go("courses")} />
         ) : (
-          <Planning state={state} mutate={mutate} me={userName} />
+          <Shopping state={state} mutate={mutate} onValidated={() => load(weekRef.current)} />
         )}
       </main>
 
-      <nav className="tabbar" aria-label="Navigation">
-        {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? "tab on" : "tab"} aria-current={tab === t.id ? "page" : undefined} onClick={() => setTab(t.id)}>
-            <svg viewBox="0 0 24 24" aria-hidden><path d={t.icon} /></svg>
-            <span>{t.label}</span>
+      <nav className="tabbar" aria-label="Navigation principale">
+        {STEPS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            className={step === s.id ? "tab on" : "tab"}
+            aria-current={step === s.id ? "page" : undefined}
+            onClick={() => go(s.id)}
+          >
+            <s.Icon size={22} />
+            <span>{s.num}. {s.label}</span>
           </button>
         ))}
       </nav>

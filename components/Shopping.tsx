@@ -1,170 +1,367 @@
 "use client";
-import { useMemo, useState } from "react";
-import { neededByItem } from "@/lib/compute";
-import { CATEGORIES, UNITS, fmtAmount, guessCategory, type Category, type Item, type Source, type WeekState } from "@/lib/types";
+import { useMemo, useRef, useState } from "react";
+import { neededByItem, visibleWeekItems } from "@/lib/compute";
+import {
+  CATEGORIES, UNITS, fmtAmount, guessCategory, nameKey,
+  type Category, type IngredientMemory, type Item, type Source, type WeekState,
+} from "@/lib/types";
 import type { Mutate } from "./App";
+import { CategoryIcon, IconCart, IconCupboard, IconPlus, IconTrash } from "./Icons";
 import { Empty } from "./ui";
+import Validate from "./Validate";
 
-/** Quantité affichée : celle saisie à la main, sinon celle calculée d'après les plats. */
-function amountOf(item: Item, people: number, needed?: number) {
+function amountOf(item: Item, people: number, needed?: number): string {
   if (item.quantity != null && item.quantity > 0) {
-    return { main: fmtAmount(item.per_person ? item.quantity * people : item.quantity, item.unit), fromDishes: false };
+    return fmtAmount(item.per_person ? item.quantity * people : item.quantity, item.unit);
   }
-  return { main: needed ? fmtAmount(needed, item.unit) : "", fromDishes: !!needed };
+  return needed ? fmtAmount(needed, item.unit) : "";
 }
 
-export default function Shopping({ state, mutate }: { state: WeekState; mutate: Mutate }) {
+export default function Shopping({ state, mutate, onValidated }: { state: WeekState; mutate: Mutate; onValidated?: () => void }) {
   const needed = useMemo(() => neededByItem(state), [state]);
-  const [open, setOpen] = useState<string | null>(null);
-  const people = state.week.default_people;
-  const courses = state.items.filter((i) => i.source === "courses");
-  const placard = state.items.filter((i) => i.source === "placard");
-  const left = courses.filter((i) => !i.checked).length;
-  const checked = state.items.filter((i) => i.checked).length;
-  const sortItems = (list: Item[]) => [...list].sort((a, b) => Number(a.checked) - Number(b.checked) || a.name.localeCompare(b.name, "fr"));
+  const visible = useMemo(() => visibleWeekItems(state), [state]);
 
-  const row = (it: Item) => (
-    <ItemRow key={it.id} item={it} people={people} needed={needed.get(it.id)}
-      open={open === it.id} onToggleOpen={() => setOpen(open === it.id ? null : it.id)} mutate={mutate} />
+  const memoryMap = useMemo(() => {
+    const m: Record<string, IngredientMemory> = {};
+    for (const r of state.memory) m[r.name_key] = r;
+    return m;
+  }, [state.memory]);
+
+  const [view, setView] = useState<Source>("courses");
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const people = state.week.default_people;
+  const courses = visible.filter((i) => i.source === "courses");
+  const placard = visible.filter((i) => i.source === "placard");
+  const leftToBuy = courses.filter((i) => !i.checked).length;
+  const checkedCount = courses.filter((i) => i.checked).length;
+
+  const sortItems = (list: Item[]) =>
+    [...list].sort((a, b) => Number(a.checked) - Number(b.checked) || a.name.localeCompare(b.name, "fr"));
+
+  const renderRow = (it: Item) => (
+    <ItemRow
+      key={it.id}
+      item={it}
+      people={people}
+      needed={needed.get(it.id)}
+      open={openId === it.id}
+      onToggleOpen={() => setOpenId(openId === it.id ? null : it.id)}
+      mutate={mutate}
+    />
   );
 
   return (
     <div className="stack">
-      <AddItem state={state} mutate={mutate} />
-
-      <section className="panel">
-        <div className="row-between">
-          <h2>Courses de la semaine</h2>
-          <span className="count" aria-label={`${left} à acheter`}>{left}</span>
+      {/* Bascule Marché / Placard */}
+      <div className="row-between" style={{ flexWrap: "wrap" }}>
+        <div className="segmented" role="tablist" aria-label="Liste">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "courses"}
+            className={view === "courses" ? "on" : ""}
+            onClick={() => setView("courses")}
+          >
+            <IconCart size={16} />
+            <span>Courses (Marché)</span>
+            <span className="badge">{leftToBuy}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "placard"}
+            className={view === "placard" ? "on" : ""}
+            onClick={() => setView("placard")}
+          >
+            <IconCupboard size={16} />
+            <span>Placard</span>
+            <span className="badge">{placard.length}</span>
+          </button>
         </div>
-        {courses.length === 0 ? <Empty>Rien à acheter pour l'instant. Les ingrédients des plats s'ajoutent ici tout seuls.</Empty> : (
+
+        {view === "courses" && checkedCount > 0 && (
+          <button type="button" className="btn btn-soft btn-sm" onClick={() => mutate("items.uncheckAll")}>
+            Tout décocher ({checkedCount})
+          </button>
+        )}
+      </div>
+
+      {/* Ajout rapide avec catégorie et quantité mémorisée */}
+      <AddItem state={state} mutate={mutate} memory={memoryMap} source={view} />
+
+      {/* Vue Courses (Marché) par catégorie */}
+      {view === "courses" ? (
+        courses.length === 0 ? (
+          <section className="card">
+            <Empty icon={<IconCart size={22} />} title="Aucun article dans les courses" />
+          </section>
+        ) : (
           CATEGORIES.map((cat) => {
             const list = sortItems(courses.filter((i) => i.category === cat.id));
             if (list.length === 0) return null;
             return (
-              <div key={cat.id} className="aisle">
-                <h3 className="aisle-title"><span aria-hidden>{cat.icon}</span> {cat.label}</h3>
-                <ul className="items">{list.map(row)}</ul>
-              </div>
+              <section key={cat.id} className="aisle-card">
+                <div className="aisle-head">
+                  <h3 className="aisle-title">
+                    <CategoryIcon category={cat.id} size={17} />
+                    <span>{cat.label}</span>
+                  </h3>
+                  <span className="badge">{list.filter((i) => !i.checked).length}</span>
+                </div>
+                <ul className="shop-list">{list.map(renderRow)}</ul>
+              </section>
             );
           })
-        )}
-      </section>
-
-      <section className="panel">
-        <div className="row-between">
-          <h2>Placard</h2>
-          <span className="count">{placard.length}</span>
-        </div>
-        {placard.length === 0 ? <Empty>Pâtes, riz, épices, sauces… ce que vous avez déjà à la maison.</Empty> : (
-          <ul className="items">{sortItems(placard).map(row)}</ul>
-        )}
-      </section>
-
-      {checked > 0 && (
-        <button className="btn btn-ghost btn-block" onClick={() => mutate("items.uncheckAll")}>Tout décocher ({checked})</button>
+        )
+      ) : (
+        /* Vue Placard */
+        placard.length === 0 ? (
+          <section className="card">
+            <Empty icon={<IconCupboard size={22} />} title="Aucun article au placard" />
+          </section>
+        ) : (
+          <section className="aisle-card">
+            <div className="aisle-head">
+              <h3 className="aisle-title">
+                <IconCupboard size={17} />
+                <span>Déjà à la maison</span>
+              </h3>
+              <span className="badge">{placard.length}</span>
+            </div>
+            <ul className="shop-list">{sortItems(placard).map(renderRow)}</ul>
+          </section>
+        )
       )}
 
-      <section className="panel">
-        <h2>Ingrédients récents</h2>
-        {state.recents.length === 0 ? (
-          <Empty>Les ingrédients que vous ajoutez sont mémorisés ici pour les semaines suivantes.</Empty>
-        ) : (
-          <>
-            <p className="muted">Un toucher pour les remettre dans la liste.</p>
-            <ul className="chips">
-              {state.recents.map((r) => (
-                <li key={r.name_key}>
-                  <button className="chip" onClick={() => mutate("recent.add", { name_key: r.name_key })}>
-                    <span aria-hidden>+</span> {r.name}
-                    {r.source === "placard" && <em>placard</em>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </section>
+      {/* Réinjection rapide d'ingrédients récents */}
+      {state.recents.length > 0 && (
+        <section className="card">
+          <h3>Récents</h3>
+          <ul className="chips">
+            {state.recents.slice(0, 14).map((r) => (
+              <li key={r.name_key}>
+                <button type="button" className="chip" onClick={() => mutate("recent.add", { name_key: r.name_key })}>
+                  <IconPlus size={14} />
+                  <span>{r.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Validation finale et envoi Telegram */}
+      <Validate state={state} onValidated={onValidated} />
     </div>
   );
 }
 
-function CategorySelect({ value, onChange }: { value: Category; onChange: (c: Category) => void }) {
-  return (
-    <select className="input" aria-label="Rayon" value={value} onChange={(e) => onChange(e.target.value as Category)}>
-      {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.icon} {c.label}</option>)}
-    </select>
-  );
-}
-
-function AddItem({ state, mutate }: { state: WeekState; mutate: Mutate }) {
+function AddItem({
+  state,
+  mutate,
+  memory,
+  source,
+}: {
+  state: WeekState;
+  mutate: Mutate;
+  memory: Record<string, IngredientMemory>;
+  source: Source;
+}) {
   const [name, setName] = useState("");
   const [qty, setQty] = useState("");
   const [unit, setUnit] = useState("");
   const [perPerson, setPerPerson] = useState(false);
-  const [source, setSource] = useState<Source>("courses");
-  const [category, setCategory] = useState<Category | null>(null); // null = deviné d'après le nom
+  const [category, setCategory] = useState<Category | null>(null);
   const [busy, setBusy] = useState(false);
-  const cat = category ?? guessCategory(name);
+  const lastKey = useRef("");
+
+  const resolvedCat: Category = category ?? (name.trim() ? (memory[nameKey(name)]?.category ?? guessCategory(name)) : "autre");
+
+  function onName(v: string) {
+    setName(v);
+    const key = v.trim() ? nameKey(v) : "";
+    const known = key ? memory[key] : undefined;
+    if (known && lastKey.current !== key) {
+      const refQty = known.qty_per_person ?? known.quantity;
+      setQty(refQty ? String(refQty).replace(".", ",") : "");
+      setUnit(known.unit);
+      setPerPerson(known.qty_per_person != null ? true : known.per_person);
+      setCategory(known.category);
+    } else if (!known && lastKey.current) {
+      setCategory(null);
+    }
+    lastKey.current = key;
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) return;
     setBusy(true);
-    const ok = await mutate("item.add", { name, quantity: qty.replace(",", ".") || null, unit, per_person: perPerson, source, category: cat });
+    const ok = await mutate("item.add", {
+      name: name.trim(),
+      quantity: qty.replace(",", ".") || null,
+      unit,
+      per_person: perPerson,
+      source,
+      category: resolvedCat,
+      save_default: perPerson && !!qty.trim(),
+    });
     setBusy(false);
-    if (ok) { setName(""); setQty(""); setUnit(""); setPerPerson(false); setCategory(null); }
+    if (ok) {
+      setName("");
+      setQty("");
+      setUnit("");
+      setPerPerson(false);
+      setCategory(null);
+      lastKey.current = "";
+    }
   }
 
   return (
-    <form className="panel addform" onSubmit={submit}>
-      <div className="segmented small" role="radiogroup" aria-label="Ajouter dans">
-        <button type="button" role="radio" aria-checked={source === "courses"} className={source === "courses" ? "on" : ""} onClick={() => setSource("courses")}>Courses</button>
-        <button type="button" role="radio" aria-checked={source === "placard"} className={source === "placard" ? "on" : ""} onClick={() => setSource("placard")}>Placard</button>
+    <form className="card" onSubmit={submit}>
+      <div className="row-wrap">
+        <label className="sr-only" htmlFor="shop-add-name">Ajouter un produit</label>
+        <input
+          id="shop-add-name"
+          className="input"
+          style={{ flex: 1, minWidth: "160px" }}
+          placeholder={source === "courses" ? "Ajouter aux courses…" : "Ajouter au placard…"}
+          list="memory-names"
+          value={name}
+          onChange={(e) => onName(e.target.value)}
+          maxLength={80}
+          autoComplete="off"
+        />
+        <datalist id="memory-names">
+          {state.memory.map((r) => <option key={r.name_key} value={r.name} />)}
+        </datalist>
       </div>
-      <label className="sr-only" htmlFor="add-name">Ingrédient</label>
-      <input id="add-name" className="input" placeholder={source === "courses" ? "Ajouter : tomates, lait…" : "Ajouter : riz, curry…"} list="recent-names"
-        value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoComplete="off" />
-      <datalist id="recent-names">{state.recents.map((r) => <option key={r.name_key} value={r.name} />)}</datalist>
-      {source === "courses" && name.trim() && <CategorySelect value={cat} onChange={setCategory} />}
-      <div className="addrow">
-        <input className="input qty" inputMode="decimal" placeholder="Qté" aria-label="Quantité" value={qty} onChange={(e) => setQty(e.target.value)} />
-        <select className="input unit" aria-label="Unité" value={unit} onChange={(e) => setUnit(e.target.value)}>
-          {UNITS.map((u) => <option key={u} value={u}>{u || "unité"}</option>)}
-        </select>
-        <label className="check">
-          <input type="checkbox" checked={perPerson} onChange={(e) => setPerPerson(e.target.checked)} /> par pers.
-        </label>
-        <button className="btn btn-primary" disabled={busy || !name.trim()}>Ajouter</button>
-      </div>
+
+      {name.trim() && (
+        <>
+          <div className="row-wrap">
+            <input
+              className="input input-sm input-qty"
+              inputMode="decimal"
+              placeholder="Qté"
+              aria-label="Quantité"
+              value={qty}
+              onChange={(e) => setQty(e.target.value)}
+            />
+            <select className="input input-sm input-unit" aria-label="Unité" value={unit} onChange={(e) => setUnit(e.target.value)}>
+              {UNITS.map((u) => <option key={u} value={u}>{u || "unité"}</option>)}
+            </select>
+            <select
+              className="input input-sm"
+              style={{ flex: 1, minWidth: "135px" }}
+              aria-label="Catégorie"
+              value={resolvedCat}
+              onChange={(e) => setCategory(e.target.value as Category)}
+            >
+              {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          </div>
+
+          <div className="row-between">
+            <label className="check-label">
+              <input type="checkbox" checked={perPerson} onChange={(e) => setPerPerson(e.target.checked)} />
+              <span>Par personne</span>
+            </label>
+            <button className="btn btn-primary btn-sm" disabled={busy}>
+              <IconPlus size={16} />
+              <span>Ajouter</span>
+            </button>
+          </div>
+        </>
+      )}
     </form>
   );
 }
 
-function ItemRow({ item, people, needed, open, onToggleOpen, mutate }: {
-  item: Item; people: number; needed?: number; open: boolean; onToggleOpen: () => void; mutate: Mutate;
+function ItemRow({
+  item,
+  people,
+  needed,
+  open,
+  onToggleOpen,
+  mutate,
+}: {
+  item: Item;
+  people: number;
+  needed?: number;
+  open: boolean;
+  onToggleOpen: () => void;
+  mutate: Mutate;
 }) {
-  const { main, fromDishes } = amountOf(item, people, needed);
+  const qtyText = amountOf(item, people, needed);
+  const inCourses = item.source === "courses";
+
   return (
-    <li className={item.checked ? "item done" : "item"}>
-      <div className="itemline">
-        <label className="tick">
-          <input type="checkbox" checked={item.checked} onChange={(e) => mutate("item.update", { id: item.id, checked: e.target.checked })} />
-          <span className="sr-only">Cocher {item.name}</span>
-        </label>
-        <button className="itemmain" onClick={onToggleOpen} aria-expanded={open}>
-          <span className="itemname">{item.name}</span>
-          {fromDishes && <span className="itemmeta">pour les plats</span>}
-          {item.per_person && item.quantity != null && <span className="itemmeta">{fmtAmount(item.quantity, item.unit)} × {people} pers.</span>}
+    <li className={item.checked && inCourses ? "shop-item done" : "shop-item"}>
+      <div className="shop-row">
+        {inCourses ? (
+          <label className="shop-check">
+            <input
+              type="checkbox"
+              checked={item.checked}
+              onChange={(e) => mutate("item.update", { id: item.id, checked: e.target.checked })}
+            />
+            <span className="sr-only">Cocher {item.name}</span>
+          </label>
+        ) : (
+          <span className="shop-check" aria-hidden="true" style={{ color: "var(--ink-2)" }}>
+            <IconCupboard size={18} />
+          </span>
+        )}
+
+        <button type="button" className="shop-main" onClick={onToggleOpen} aria-expanded={open}>
+          <span className="shop-name">{item.name}</span>
         </button>
-        {main && <b className="itemqty">{main}</b>}
+
+        {qtyText && <span className="shop-qty">{qtyText}</span>}
+
+        <div className="shop-actions">
+          {/* Changement direct de catégorie depuis la liste */}
+          <select
+            className="cat-mini"
+            aria-label={`Catégorie de ${item.name}`}
+            value={item.category}
+            onChange={(e) => mutate("item.update", { id: item.id, category: e.target.value as Category })}
+          >
+            {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+          </select>
+
+          {/* Bascule directe Courses ↔ Placard sans supprimer du plat */}
+          <button
+            type="button"
+            className={inCourses ? "move-btn" : "move-btn to-courses"}
+            title={inCourses ? "Basculer dans le Placard" : "Renvoyer dans les Courses"}
+            aria-label={inCourses ? `Mettre ${item.name} au placard` : `Remettre ${item.name} dans les courses`}
+            onClick={() => mutate("item.update", { id: item.id, source: inCourses ? "placard" : "courses" })}
+          >
+            {inCourses ? <IconCupboard size={15} /> : <IconCart size={15} />}
+            <span>{inCourses ? "Placard" : "Courses"}</span>
+          </button>
+        </div>
       </div>
+
       {open && <ItemEditor item={item} needed={needed} mutate={mutate} onClose={onToggleOpen} />}
     </li>
   );
 }
 
-function ItemEditor({ item, needed, mutate, onClose }: { item: Item; needed?: number; mutate: Mutate; onClose: () => void }) {
+function ItemEditor({
+  item,
+  needed,
+  mutate,
+  onClose,
+}: {
+  item: Item;
+  needed?: number;
+  mutate: Mutate;
+  onClose: () => void;
+}) {
   const [name, setName] = useState(item.name);
   const [qty, setQty] = useState(item.quantity?.toString().replace(".", ",") ?? "");
   const [unit, setUnit] = useState(item.unit);
@@ -173,29 +370,55 @@ function ItemEditor({ item, needed, mutate, onClose }: { item: Item; needed?: nu
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (await mutate("item.update", { id: item.id, name, quantity: qty.replace(",", ".") || null, unit, per_person: perPerson, category })) onClose();
+    const ok = await mutate("item.update", {
+      id: item.id,
+      name: name.trim(),
+      quantity: qty.replace(",", ".") || null,
+      unit,
+      per_person: perPerson,
+      category,
+      save_default: perPerson && !!qty.trim(),
+    });
+    if (ok) onClose();
   }
 
   return (
-    <form className="editor" onSubmit={save}>
-      <input className="input" aria-label="Nom" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
-      {item.source === "courses" && <CategorySelect value={category} onChange={setCategory} />}
-      <div className="addrow">
-        <input className="input qty" inputMode="decimal" placeholder="Qté" aria-label="Quantité" value={qty} onChange={(e) => setQty(e.target.value)} />
-        <select className="input unit" aria-label="Unité" value={unit} onChange={(e) => setUnit(e.target.value)}>
+    <form className="shop-editor" onSubmit={save}>
+      <div className="row-wrap">
+        <input className="input input-sm" style={{ flex: 1 }} aria-label="Nom" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+        <select className="input input-sm" style={{ minWidth: "140px" }} aria-label="Catégorie" value={category} onChange={(e) => setCategory(e.target.value as Category)}>
+          {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+        </select>
+      </div>
+      <div className="row-wrap">
+        <input
+          className="input input-sm input-qty"
+          inputMode="decimal"
+          placeholder={needed ? fmtAmount(needed, "") : "Qté"}
+          aria-label="Quantité"
+          value={qty}
+          onChange={(e) => setQty(e.target.value)}
+        />
+        <select className="input input-sm input-unit" aria-label="Unité" value={unit} onChange={(e) => setUnit(e.target.value)}>
           {(UNITS.includes(unit) ? UNITS : [...UNITS, unit]).map((u) => <option key={u} value={u}>{u || "unité"}</option>)}
         </select>
-        <label className="check"><input type="checkbox" checked={perPerson} onChange={(e) => setPerPerson(e.target.checked)} /> par pers.</label>
+        <label className="check-label">
+          <input type="checkbox" checked={perPerson} onChange={(e) => setPerPerson(e.target.checked)} />
+          <span>Par pers.</span>
+        </label>
       </div>
-      {needed ? (
-        <p className="muted small">Laissez la quantité vide pour suivre automatiquement les plats ({fmtAmount(needed, item.unit)}).</p>
-      ) : null}
-      <div className="addrow">
-        <button type="button" className="btn btn-danger" onClick={() => confirm(`Supprimer « ${item.name} » ? Il sera aussi retiré des plats.`) && mutate("item.delete", { id: item.id })}>Supprimer</button>
-        <button type="button" className="btn btn-ghost" onClick={() => mutate("item.update", { id: item.id, source: item.source === "courses" ? "placard" : "courses" })}>
-          {item.source === "courses" ? "Vers placard" : "Vers courses"}
+      <div className="row-between">
+        <button
+          type="button"
+          className="btn btn-danger btn-sm"
+          onClick={() => confirm(`Supprimer « ${item.name} » ?`) && mutate("item.delete", { id: item.id })}
+        >
+          <IconTrash size={15} /> Supprimer
         </button>
-        <button className="btn btn-primary">Enregistrer</button>
+        <div className="row-wrap">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Annuler</button>
+          <button className="btn btn-primary btn-sm">Enregistrer</button>
+        </div>
       </div>
     </form>
   );

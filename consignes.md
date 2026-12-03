@@ -30,6 +30,9 @@ Concevoir, développer et déployer sur mon compte GitHub une application web mo
   - Les **courses de la semaine** (avec quantités ajustables selon le nombre de personnes).
   - Les **ajouts / fonds de placard** (ex. : *pâtes, riz, pain à burger, épices, sauces...*).
 - **Ingrédients récents :** Une section dédiée mémorise automatiquement les ingrédients utilisés les semaines précédentes et permet de les réinjecter dans la liste de la semaine en un seul clic.
+- **Rayon par défaut « Autres » :** un ingrédient saisi à la main arrive par défaut dans le rayon *Autres*, sans devinette automatique ; son rayon se choisit dans le formulaire et se change à tout moment depuis la ligne de l'ingrédient.
+- **Quantités mémorisées :** la dernière quantité et l'unité saisies pour un ingrédient sont proposées automatiquement à son prochain ajout, en restant entièrement modifiables.
+- **Déplacement entre les deux listes :** chaque ingrédient se déplace d'un clic entre *Courses* et *Placard* (bouton 🏠 / 🛒 de la ligne, ou « Vers placard » / « Vers courses » dans son édition). Retiré des courses, il **reste rattaché à ses plats** : les quantités calculées sont conservées, il n'est plus affiché ni compté dans la liste des courses, et un bouton « Remettre dans les courses » est proposé depuis le plat concerné.
 
 ### 4. Concoctage des plats
 - Interface fluide permettant de créer les plats de la semaine en piochant dans les courses enregistrées et les produits du placard.

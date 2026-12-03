@@ -1,45 +1,28 @@
 # Popote
 
-Courses, placard et repas de la semaine, en famille. Application web mobile-first, synchronisée en temps réel, avec validation des nouveaux membres par bot Telegram.
+Application familiale mobile-first pour organiser les **plats**, le **planning hebdomadaire** (lundi → dimanche) et les **courses (Marché & Placard)** en temps réel, avec validation des membres et récapitulatifs via bot Telegram.
 
-- **Site** : export statique Next.js publié sur GitHub Pages (`https://<compte>.github.io/popote/`).
-- **API** : un Worker Cloudflare gratuit (`worker/`) avec un Durable Object qui contient la base SQLite, les WebSockets temps réel et le webhook Telegram. Le token du bot ne quitte jamais le Worker.
+- **Site** : export statique Next.js déployé sur GitHub Pages (`https://manechblssr.github.io/popote/`).
+- **API & Cron** : Cloudflare Worker (`worker/`) avec Durable Object SQLite (`Family`), WebSockets temps réel, webhook Telegram et Cron Trigger natif.
 
-## Fonctionnement
+## Parcours en 3 étapes
 
-- **Entrée par prénom.** Chaque appareil génère un jeton secret. Un appareil inconnu déclenche un message Telegram avec *Accepter* / *Refuser* ; l'écran d'attente bascule tout seul dès la décision (WebSocket, vérification de secours toutes les 5 s).
-- **Semaine** : nombre de personnes par défaut, créneaux (*Midi et soir*, *Soir uniquement* ou au cas par cas), convives ajustables par repas.
-- **Courses** : *Courses* + *Placard*, quantités fixes ou par personne, cochage en rayon, **ingrédients récents** réinjectables en un toucher.
-- **Plats** : ingrédients piochés dans les courses et le placard, quantité par personne, total calculé selon les convives du créneau.
-- **Semaines enregistrées** : chaque semaine passée se reprend en entier (même jour, même repas) ou plat par plat.
-- **Planning** : vendredi (jour des courses) → jeudi, créneaux actifs, plat, convives, quantités exactes.
-- **Valider** : envoie au bot Telegram les courses et le menu des 3 semaines à venir, un message par semaine.
+1. **Plats** : création rapide (nom + recherche/auto-complétion ou création directe d'ingrédients avec catégorie), mémorisation automatique des quantités de référence par personne (modifiable pour le plat ou par défaut), réutilisation / duplication en un clic depuis les semaines précédentes.
+2. **Planning** : paramétrage rapide (personnes par défaut, *Midi et Soir* / *Soir uniquement* / par jour), assignation des plats du lundi au dimanche, ajustement ponctuel du nombre de convives par repas, détail des ingrédients calculés.
+3. **Courses (Marché & Placard)** : agrégation automatique des plats planifiés + ajouts manuels, bascule en un clic `Courses` ↔ `Placard` (sans supprimer du plat), changement direct de catégorie depuis la liste (*Fruits & Légumes, Viandes & Poissons, Frais, Épicerie, Boulangerie, Surgelés, Autre*).
 
-## Mise en place
+## Notifications Telegram
 
-```bash
-npx wrangler login                                  # compte Cloudflare gratuit
-npm run worker:deploy                               # affiche l'URL https://popote-api.<vous>.workers.dev
-npx wrangler secret put TELEGRAM_BOT_TOKEN --config worker/wrangler.toml
-```
+- **Validation manuelle** : bouton **« Valider la semaine et envoyer sur Telegram »** en fin de parcours (planning de la semaine validée + convives + liste des courses à acheter hors placard).
+- **Cron hebdomadaire automatique** : `[triggers] crons = ["0 14,15 * * 5"]` dans `worker/wrangler.toml`. Le Worker vérifie l'heure exacte `Europe/Paris` (`vendredi 16h00`, été comme hiver) et envoie **uniquement la semaine à venir (du lundi suivant au dimanche suivant)**.
 
-1. Ouvrez une fois `https://popote-api.<vous>.workers.dev/telegram/setup` pour brancher le bot.
-2. Envoyez `/id` au bot, puis : `npx wrangler secret put TELEGRAM_ADMIN_CHAT_ID --config worker/wrangler.toml` avec le nombre reçu.
-3. Sur GitHub : *Settings → Secrets and variables → Actions → Variables* : `API_URL` = l'URL du Worker. *Settings → Pages* : source **GitHub Actions**.
+## Variables d'environnement / Secrets Worker
 
 | Variable | Où | Rôle |
 | --- | --- | --- |
-| `TELEGRAM_BOT_TOKEN` | secret Worker | Token donné par @BotFather |
-| `TELEGRAM_ADMIN_CHAT_ID` | secret Worker | Votre identifiant Telegram (réponse à `/id`) |
-| `TELEGRAM_PLAN_CHAT_ID` | Worker, facultatif | Conversation qui reçoit le planning validé (ex. un groupe où le bot est ajouté) ; sinon celle de l'administrateur |
-| `ALLOWED_ORIGINS` | `worker/wrangler.toml` | Sites autorisés à appeler l'API |
-| `API_URL` | variable GitHub Actions | URL du Worker, injectée dans le site |
-
-## Développement local
-
-```bash
-npm install
-printf 'TELEGRAM_BOT_TOKEN=...\nTELEGRAM_ADMIN_CHAT_ID=...\n' > worker/.dev.vars
-npm run worker:dev    # API sur http://localhost:8787
-npm run dev           # site sur http://localhost:3000
-```
+| `TELEGRAM_BOT_TOKEN` | secret Worker (`wrangler secret put`) | Token donné par @BotFather |
+| `TELEGRAM_ADMIN_CHAT_ID` | secret Worker | Identifiant Telegram administrateur (réponse à `/id`) |
+| `TELEGRAM_PLAN_CHAT_ID` | secret Worker (facultatif) | Chat ou groupe recevant les récaps (sinon l'administrateur) |
+| `CRON_SECRET` | secret Worker (facultatif) | Jeton Bearer pour déclencher manuellement `POST /api/cron/friday` |
+| `ALLOWED_ORIGINS` | `worker/wrangler.toml` | Origines autorisées à appeler l'API |
+| `API_URL` | variable GitHub Actions | URL du Worker injectée au build GitHub Pages |
