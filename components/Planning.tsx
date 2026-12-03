@@ -1,10 +1,10 @@
 "use client";
 import { useMemo, useState } from "react";
 import { dishTitle, eatersLabel, excludedFor, headcount, ingredientPeople } from "@/lib/compute";
-import { DAYS, MEALS, dayLabel, fmtAmount, nameKey, type Dish, type Meal, type Slot, type WeekState } from "@/lib/types";
+import { DAYS, MEALS, dayLabel, dayName, fmtAmount, nameKey, type Dish, type LibraryWeek, type Meal, type Slot, type WeekState } from "@/lib/types";
 import type { Mutate } from "./App";
 import {
-  IconArrowRight, IconCalendar, IconCheck, IconDish, IconMoon, IconSliders, IconSun, IconUsers, IconX,
+  IconArrowRight, IconCalendar, IconCheck, IconDish, IconHistory, IconMoon, IconSliders, IconSun, IconUsers, IconX,
 } from "./Icons";
 import { Empty, Stepper } from "./ui";
 
@@ -66,6 +66,7 @@ export default function Planning({
         <WeekPlanningBlock
           key={st.week.week_start}
           state={st}
+          horizon={horizon}
           weekIndex={idx}
           allHorizonDishes={allHorizonDishes}
           mutate={mutate}
@@ -86,6 +87,7 @@ export default function Planning({
 
 function WeekPlanningBlock({
   state,
+  horizon,
   weekIndex,
   allHorizonDishes,
   mutate,
@@ -93,6 +95,7 @@ function WeekPlanningBlock({
   onGoDishes,
 }: {
   state: WeekState;
+  horizon: WeekState[];
   weekIndex: number;
   allHorizonDishes: { dish: Dish; state: WeekState; weekIdx: number; title: string }[];
   mutate: Mutate;
@@ -108,7 +111,32 @@ function WeekPlanningBlock({
       ? "dinner"
       : "custom";
   const [showConfig, setShowConfig] = useState(weekIndex === 0);
+  const [showReload, setShowReload] = useState(false);
+  const [reloadingFrom, setReloadingFrom] = useState<string | null>(null);
   const [customizeDays, setCustomizeDays] = useState(false);
+
+  const reloadableWeeks = useMemo(() => {
+    const byWs = new Map<string, LibraryWeek>();
+    for (const w of state.library) {
+      if (w.week_start !== ws && w.dishes.length > 0) byWs.set(w.week_start, w);
+    }
+    for (const other of horizon) {
+      if (other.week.week_start !== ws && other.dishes.length > 0 && !byWs.has(other.week.week_start)) {
+        byWs.set(other.week.week_start, {
+          week_start: other.week.week_start,
+          dishes: other.dishes.map((d) => ({ id: d.id, day: null, meal: null, name: dishTitle(other, d), ingredients: [] })),
+        });
+      }
+    }
+    return [...byWs.values()].sort((a, b) => b.week_start.localeCompare(a.week_start));
+  }, [state.library, horizon, ws]);
+
+  async function reloadWeek(fromWs: string) {
+    setReloadingFrom(fromWs);
+    const ok = await mutate("week.copy", { from: fromWs, to: ws }, ws);
+    setReloadingFrom(null);
+    if (ok) setShowReload(false);
+  }
 
   const myKey = nameKey(me);
   const mySlots = new Set(attendance.filter((a) => a.name_key === myKey).map((a) => a.slot_id));
@@ -155,6 +183,17 @@ function WeekPlanningBlock({
             >
               Aucun
             </button>
+            {reloadableWeeks.length > 0 && (
+              <button
+                type="button"
+                className={showReload ? "btn btn-ink btn-sm" : "btn btn-soft btn-sm"}
+                aria-expanded={showReload}
+                onClick={() => setShowReload((v) => !v)}
+              >
+                <IconHistory size={15} />
+                <span>Recharger</span>
+              </button>
+            )}
             <button
               type="button"
               className={showConfig ? "btn btn-ink btn-sm" : "btn btn-ghost btn-sm"}
@@ -166,6 +205,34 @@ function WeekPlanningBlock({
             </button>
           </div>
         </div>
+
+        {showReload && reloadableWeeks.length > 0 && (
+          <div className="stack-sm" style={{ paddingTop: "8px", borderTop: "1px solid var(--line)" }}>
+            <strong className="small">Recharger une semaine complète sur {WEEK_TITLES[weekIndex]} :</strong>
+            <ul className="library-list">
+              {reloadableWeeks.map((rw) => (
+                <li key={rw.week_start} className="library-row">
+                  <div className="library-info">
+                    <span className="library-name">
+                      Semaine du {dayName(rw.week_start, 0).toLowerCase()} {dayLabel(rw.week_start, 0)}
+                    </span>
+                    <span className="library-sub">
+                      {rw.dishes.length} plat{rw.dishes.length > 1 ? "s" : ""} · {rw.dishes.map((d) => d.name).join(", ")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={reloadingFrom !== null}
+                    onClick={() => reloadWeek(rw.week_start)}
+                  >
+                    {reloadingFrom === rw.week_start ? "Copie…" : "Charger ici"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {showConfig && (
           <div className="config-bar" style={{ paddingTop: "6px", borderTop: "1px solid var(--line)" }}>

@@ -2,8 +2,8 @@
 import { useMemo, useRef, useState } from "react";
 import { dishTitle } from "@/lib/compute";
 import {
-  CATEGORIES, DAYS, MEALS, UNITS, dayLabel, fmtAmount, guessCategory, nameKey,
-  type Category, type Dish, type DraftIngredient, type LibraryDish, type WeekState,
+  CATEGORIES, DAYS, MEALS, UNITS, dayLabel, dayName, fmtAmount, guessCategory, nameKey,
+  type Category, type Dish, type DraftIngredient, type LibraryDish, type LibraryWeek, type WeekState,
 } from "@/lib/types";
 import type { Mutate } from "./App";
 import {
@@ -253,16 +253,48 @@ export default function Dishes({
   const [draft, setDraft] = useState<DraftRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTab, setHistoryTab] = useState<"weeks" | "dishes">("weeks");
   const [historyFilter, setHistoryFilter] = useState("");
+  const [copyingWeek, setCopyingWeek] = useState<string | null>(null);
   const formRef = useRef<HTMLElement>(null);
 
   const selectedKeys = useMemo(() => new Set(draft.map((g) => nameKey(g.name))), [draft]);
+
+  // Toutes les semaines enregistrées avec au moins un plat (passées + autres semaines de l'horizon)
+  const savedWeeks = useMemo(() => {
+    const byWs = new Map<string, LibraryWeek>();
+    for (const w of state.library) byWs.set(w.week_start, w);
+    for (const st of horizon) {
+      if (st.dishes.length > 0 && !byWs.has(st.week.week_start)) {
+        byWs.set(st.week.week_start, {
+          week_start: st.week.week_start,
+          dishes: st.dishes.map((d) => {
+            const sl = st.slots.find((s) => s.id === d.slot_id);
+            return {
+              id: d.id,
+              day: sl ? sl.day : null,
+              meal: sl ? sl.meal : null,
+              name: dishTitle(st, d),
+              ingredients: st.ingredients
+                .filter((i) => i.dish_id === d.id)
+                .flatMap((ing) => {
+                  const it = st.items.find((x) => x.id === ing.item_id);
+                  if (!it) return [];
+                  return [{ name: it.name, qty_per_person: ing.qty_per_person, unit: it.unit, source: it.source, category: it.category }];
+                }),
+            };
+          }),
+        });
+      }
+    }
+    return [...byWs.values()].sort((a, b) => b.week_start.localeCompare(a.week_start));
+  }, [state.library, horizon]);
 
   // Liste dédupliquée des plats créés les semaines précédentes
   const pastDishes = useMemo(() => {
     const seen = new Set<string>();
     const list: (LibraryDish & { weekStart: string })[] = [];
-    for (const w of state.library) {
+    for (const w of savedWeeks) {
       for (const d of w.dishes) {
         const sig = `${nameKey(d.name)}|${d.ingredients.map((i) => nameKey(i.name)).sort().join(",")}`;
         if (seen.has(sig)) continue;
@@ -272,7 +304,17 @@ export default function Dishes({
     }
     const q = nameKey(historyFilter);
     return q ? list.filter((d) => nameKey(d.name).includes(q) || d.ingredients.some((i) => nameKey(i.name).includes(q))) : list;
-  }, [state.library, historyFilter]);
+  }, [savedWeeks, historyFilter]);
+
+  async function copyFullWeek(fromWs: string, toWs: string, targetIdx: 0 | 1 | 2) {
+    setCopyingWeek(`${fromWs}->${toWs}`);
+    const ok = await mutate("week.copy", { from: fromWs, to: toWs }, toWs);
+    setCopyingWeek(null);
+    if (ok) {
+      onSelectWeek(targetIdx);
+      setHistoryOpen(false);
+    }
+  }
 
   function addToDraft(row: DraftRow) {
     setDraft((prev) => (prev.some((x) => nameKey(x.name) === nameKey(row.name)) ? prev : [...prev, row]));
@@ -326,10 +368,10 @@ export default function Dishes({
       <section className="card" ref={formRef}>
         <div className="row-between">
           <h2>Nouveau plat</h2>
-          {pastDishes.length > 0 && (
+          {savedWeeks.length > 0 && (
             <button type="button" className="btn btn-soft btn-sm" onClick={() => setHistoryOpen((v) => !v)}>
               <IconHistory size={16} />
-              <span>Plats précédents ({pastDishes.length})</span>
+              <span>Recharger ({savedWeeks.length} sem.)</span>
             </button>
           )}
         </div>
@@ -420,50 +462,111 @@ export default function Dishes({
         </form>
       </section>
 
-      {historyOpen && pastDishes.length > 0 && (
+      {historyOpen && savedWeeks.length > 0 && (
         <section className="card">
           <div className="row-between">
-            <h2>Plats des semaines précédentes</h2>
+            <h2>Recharger depuis l'historique</h2>
             <button type="button" className="icon-btn sm" aria-label="Fermer l'historique" onClick={() => setHistoryOpen(false)}>
               <IconX size={18} />
             </button>
           </div>
-          {pastDishes.length > 4 && (
-            <div className="search-box">
-              <span className="search-icon"><IconSearch size={17} /></span>
-              <input
-                className="input input-sm"
-                placeholder="Filtrer un plat…"
-                value={historyFilter}
-                onChange={(e) => setHistoryFilter(e.target.value)}
-              />
-            </div>
+
+          <div className="segmented" role="tablist" aria-label="Mode de réutilisation">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={historyTab === "weeks"}
+              className={historyTab === "weeks" ? "on" : ""}
+              onClick={() => setHistoryTab("weeks")}
+            >
+              Semaine complète ({savedWeeks.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={historyTab === "dishes"}
+              className={historyTab === "dishes" ? "on" : ""}
+              onClick={() => setHistoryTab("dishes")}
+            >
+              Plat par plat ({pastDishes.length})
+            </button>
+          </div>
+
+          {historyTab === "weeks" ? (
+            <ul className="library-list">
+              {savedWeeks.map((w) => (
+                <li key={w.week_start} className="draft-row">
+                  <div className="row-between" style={{ flexWrap: "wrap" }}>
+                    <div className="library-info">
+                      <span className="library-name">
+                        Semaine du {dayName(w.week_start, 0).toLowerCase()} {dayLabel(w.week_start, 0)}
+                      </span>
+                      <span className="library-sub">
+                        {w.dishes.length} plat{w.dishes.length > 1 ? "s" : ""} · {w.dishes.map((d) => d.name).join(", ")}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="row-wrap">
+                    <span className="muted small">Mettre sur :</span>
+                    {horizon.map((target, idx) => {
+                      const same = target.week.week_start === w.week_start;
+                      const key = `${w.week_start}->${target.week.week_start}`;
+                      return (
+                        <button
+                          key={target.week.week_start}
+                          type="button"
+                          className={idx === weekIdx ? "btn btn-primary btn-sm" : "btn btn-soft btn-sm"}
+                          disabled={same || copyingWeek !== null}
+                          onClick={() => copyFullWeek(w.week_start, target.week.week_start, idx as 0 | 1 | 2)}
+                        >
+                          {copyingWeek === key ? "Copie…" : `Semaine ${idx + 1} (${dayLabel(target.week.week_start, 0)})`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <>
+              {pastDishes.length > 4 && (
+                <div className="search-box">
+                  <span className="search-icon"><IconSearch size={17} /></span>
+                  <input
+                    className="input input-sm"
+                    placeholder="Filtrer un plat…"
+                    value={historyFilter}
+                    onChange={(e) => setHistoryFilter(e.target.value)}
+                  />
+                </div>
+              )}
+              <ul className="library-list">
+                {pastDishes.slice(0, 20).map((d) => (
+                  <li key={d.id} className="library-row">
+                    <div className="library-info">
+                      <span className="library-name">{d.name}</span>
+                      <span className="library-sub">
+                        {d.ingredients.map((g) => (g.qty_per_person ? `${g.name} (${fmtAmount(g.qty_per_person, g.unit)})` : g.name)).join(" · ")}
+                      </span>
+                    </div>
+                    <div className="library-btns">
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        title="Charger dans le formulaire pour modifier"
+                        onClick={() => { loadInComposer(d.name, d.ingredients); setHistoryOpen(false); }}
+                      >
+                        <IconEdit size={15} />
+                      </button>
+                      <button type="button" className="btn btn-ink btn-sm" onClick={() => quickAddFromHistory(d)}>
+                        <IconPlus size={15} /> Ajouter
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
-          <ul className="library-list">
-            {pastDishes.slice(0, 20).map((d) => (
-              <li key={d.id} className="library-row">
-                <div className="library-info">
-                  <span className="library-name">{d.name}</span>
-                  <span className="library-sub">
-                    {d.ingredients.map((g) => (g.qty_per_person ? `${g.name} (${fmtAmount(g.qty_per_person, g.unit)})` : g.name)).join(" · ")}
-                  </span>
-                </div>
-                <div className="library-btns">
-                  <button
-                    type="button"
-                    className="btn btn-soft btn-sm"
-                    title="Charger dans le formulaire pour modifier"
-                    onClick={() => { loadInComposer(d.name, d.ingredients); setHistoryOpen(false); }}
-                  >
-                    <IconEdit size={15} />
-                  </button>
-                  <button type="button" className="btn btn-ink btn-sm" onClick={() => quickAddFromHistory(d)}>
-                    <IconPlus size={15} /> Ajouter
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
         </section>
       )}
 

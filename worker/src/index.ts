@@ -568,11 +568,26 @@ export class Family extends DurableObject<Env> {
     const blocks: string[] = [];
 
     blocks.push([
-      `🗓 <b>Semaine du ${dayLabel(weekStart, 0)} au ${dayLabel(weekStart, 6)}</b>`,
+      `🗓 <b>Semaine du ven. ${dayLabel(weekStart, 0)} soir au jeu. ${dayLabel(weekStart, 6)}</b>`,
       `<i>${plannedCount} plat${plannedCount > 1 ? "s" : ""} · ${active.length} créneau${active.length > 1 ? "x" : ""} actif${active.length > 1 ? "s" : ""}</i>`,
     ].join("\n"));
 
-    // 1. Planning de la semaine (Lundi → Dimanche)
+    // 1. Courses (Marché) uniquement pour cette semaine, hors placard
+    const courses = visible.filter((i) => i.source === "courses" && !i.checked);
+    blocks.push("🛒 <b>COURSES (MARCHÉ)</b>" + (courses.length ? "" : "\n<i>Rien à acheter cette semaine</i>"));
+    for (const cat of CATEGORIES) {
+      const list = courses.filter((i) => i.category === cat.id).sort((a, b) => a.name.localeCompare(b.name, "fr"));
+      if (!list.length) continue;
+      blocks.push([
+        `${cat.tgIcon} <b>${cat.label}</b>`,
+        ...list.map((i) => {
+          const q = qtyText(total(i), i.unit);
+          return `▫️ ${esc(i.name)}${q ? ` — <b>${q}</b>` : ""}`;
+        }),
+      ].join("\n"));
+    }
+
+    // 2. Planning de la semaine concernée uniquement (Vendredi soir → Jeudi)
     blocks.push("🍽 <b>PLANNING DE LA SEMAINE</b>" + (active.length ? "" : "\n<i>Aucun repas actif</i>"));
     for (let day = 0; day < 7; day++) {
       const meals = active
@@ -606,21 +621,6 @@ export class Family extends DurableObject<Env> {
         );
       }
       blocks.push([`<b>${dayName(weekStart, day).toUpperCase()} ${dayLabel(weekStart, day)}</b>`, ...dayLines].join("\n"));
-    }
-
-    // 2. Courses à acheter (hors placard, non cochées)
-    const courses = visible.filter((i) => i.source === "courses" && !i.checked);
-    blocks.push("🛒 <b>COURSES À ACHETER</b>" + (courses.length ? "" : "\n<i>Rien à acheter</i>"));
-    for (const cat of CATEGORIES) {
-      const list = courses.filter((i) => i.category === cat.id).sort((a, b) => a.name.localeCompare(b.name, "fr"));
-      if (!list.length) continue;
-      blocks.push([
-        `${cat.tgIcon} <b>${cat.label}</b>`,
-        ...list.map((i) => {
-          const q = qtyText(total(i), i.unit);
-          return `▫️ ${esc(i.name)}${q ? ` — <b>${q}</b>` : ""}`;
-        }),
-      ].join("\n"));
     }
 
     return blocks.join("\n\n");
@@ -1086,11 +1086,14 @@ export class Family extends DurableObject<Env> {
       }
       case "week.copy": {
         const from = this.one("SELECT * FROM weeks WHERE week_start = ?", this.weekParamAny(b.from));
-        if (!from) throw new Bad("Semaine introuvable");
+        if (!from) throw new Bad("Semaine source introuvable");
         const ws = this.weekParam(b.to);
-        if (![0, 7, 14].map((n) => addDaysIso(String(week.week_start), n)).includes(ws)) throw new Bad("Semaine hors plage");
+        if (String(from.week_start) === ws) throw new Bad("Choisissez une semaine différente");
         const to = this.ensureWeek(ws);
-        const dishes = this.q("SELECT d.id, d.name, s.day, s.meal FROM dishes d LEFT JOIN slots s ON s.id = d.slot_id WHERE d.week_id = ? ORDER BY d.created_at", from.id);
+        const dishes = this.q(
+          "SELECT d.id, d.name, s.day, s.meal FROM dishes d LEFT JOIN slots s ON s.id = d.slot_id WHERE d.week_id = ? ORDER BY d.created_at",
+          from.id,
+        );
         for (const d of dishes) {
           const list = this.libraryIngredients(String(d.id)) as unknown as Body[];
           if (!list.length && !d.name) continue;
@@ -1099,7 +1102,10 @@ export class Family extends DurableObject<Env> {
             const wd = weekdayOf(String(from.week_start), Number(d.day));
             const day = [0, 1, 2, 3, 4, 5, 6].find((i) => weekdayOf(ws, i) === wd)!;
             const s = this.one("SELECT id, active FROM slots WHERE week_id = ? AND day = ? AND meal = ?", to.id, day, String(d.meal));
-            if (s && bool(s.active)) slot = String(s.id);
+            if (s) {
+              if (!bool(s.active)) this.sql.exec("UPDATE slots SET active = 1 WHERE id = ?", s.id);
+              slot = String(s.id);
+            }
           }
           this.createDish(to, slot, String(d.name ?? ""), list);
         }
