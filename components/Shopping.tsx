@@ -327,29 +327,38 @@ function ItemRow({
   const qtyText = amountOf(item, people, needed);
   const inCourses = item.source === "courses";
 
+  function remove() {
+    if (needed && needed > 0) {
+      if (!confirm(`Supprimer « ${item.name} » des courses et des plats de la semaine ?`)) return;
+    }
+    mutate("item.delete", { id: item.id });
+  }
+
   return (
     <li className={item.checked && inCourses ? "shop-item done" : "shop-item"}>
       <div className="shop-row">
-        {inCourses ? (
-          <label className="shop-check">
-            <input
-              type="checkbox"
-              checked={item.checked}
-              onChange={(e) => mutate("item.update", { id: item.id, checked: e.target.checked })}
-            />
-            <span className="sr-only">Cocher {item.name}</span>
-          </label>
-        ) : (
-          <span className="shop-check" aria-hidden="true" style={{ color: "var(--ink-2)" }}>
-            <IconCupboard size={18} />
-          </span>
-        )}
+        <div className="shop-top">
+          {inCourses ? (
+            <label className="shop-check">
+              <input
+                type="checkbox"
+                checked={item.checked}
+                onChange={(e) => mutate("item.update", { id: item.id, checked: e.target.checked })}
+              />
+              <span className="sr-only">Cocher {item.name}</span>
+            </label>
+          ) : (
+            <span className="shop-check" aria-hidden="true" style={{ color: "var(--ink-2)" }}>
+              <IconCupboard size={18} />
+            </span>
+          )}
 
-        <button type="button" className="shop-main" onClick={onToggleOpen} aria-expanded={open}>
-          <span className="shop-name">{item.name}</span>
-        </button>
+          <button type="button" className="shop-main" onClick={onToggleOpen} aria-expanded={open}>
+            <span className="shop-name">{item.name}</span>
+          </button>
 
-        {qtyText && <span className="shop-qty">{qtyText}</span>}
+          {qtyText && <span className="shop-qty">{qtyText}</span>}
+        </div>
 
         <div className="shop-actions">
           {/* Changement direct de catégorie depuis la liste */}
@@ -372,6 +381,17 @@ function ItemRow({
           >
             {inCourses ? <IconCupboard size={15} /> : <IconCart size={15} />}
             <span>{inCourses ? "Placard" : "Courses"}</span>
+          </button>
+
+          {/* Suppression directe */}
+          <button
+            type="button"
+            className="icon-btn sm danger"
+            title={`Supprimer ${item.name}`}
+            aria-label={`Supprimer ${item.name}`}
+            onClick={remove}
+          >
+            <IconTrash size={16} />
           </button>
         </div>
       </div>
