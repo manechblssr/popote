@@ -2,7 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import { dishTitle } from "@/lib/compute";
 import {
-  CATEGORIES, DAYS, MEALS, UNITS, dayLabel, dayName, fmtAmount, guessCategory, nameKey,
+  CATEGORIES, DAYS, MEALS, UNITS, dayLabel, dayName, fmtAmount, foodKey, guessCategory, nameKey,
   type Category, type Dish, type DraftIngredient, type LibraryDish, type LibraryWeek, type WeekState,
 } from "@/lib/types";
 import type { Mutate } from "./App";
@@ -28,13 +28,14 @@ interface CatalogEntry {
   uses: number;
 }
 
-/** Fusionne mémoire, articles de la semaine et ingrédients de base pour l'auto-complétion. */
+/** Fusionne mémoire, articles de la semaine et ingrédients de base pour l'auto-complétion (sans doublons). */
 function useIngredientCatalog(state: WeekState): CatalogEntry[] {
   return useMemo(() => {
     const map = new Map<string, CatalogEntry>();
     for (const st of state.staples) {
-      map.set(st.name_key, {
-        key: st.name_key,
+      const k = foodKey(st.name);
+      map.set(k, {
+        key: k,
         name: st.name,
         qty_per_person: st.qty_per_person,
         unit: st.unit,
@@ -44,20 +45,21 @@ function useIngredientCatalog(state: WeekState): CatalogEntry[] {
       });
     }
     for (const m of state.memory) {
-      const prev = map.get(m.name_key);
+      const k = foodKey(m.name);
+      const prev = map.get(k);
       const qpp = m.qty_per_person ?? (m.per_person && m.quantity ? m.quantity : prev?.qty_per_person ?? 0);
-      map.set(m.name_key, {
-        key: m.name_key,
+      map.set(k, {
+        key: k,
         name: m.name,
         qty_per_person: qpp,
         unit: m.unit || prev?.unit || "",
         source: m.source,
         category: m.category,
-        uses: m.uses,
+        uses: Math.max(m.uses, prev?.uses ?? 0),
       });
     }
     for (const it of state.items) {
-      const k = nameKey(it.name);
+      const k = foodKey(it.name);
       const prev = map.get(k);
       map.set(k, {
         key: k,
@@ -94,13 +96,13 @@ function IngredientSearch({
   const [newUnit, setNewUnit] = useState("g");
   const [newCat, setNewCat] = useState<Category | null>(null);
 
-  const qKey = nameKey(query);
+  const qKey = foodKey(query);
   const matches = useMemo(() => {
     if (!qKey) return catalog.filter((c) => !selectedKeys.has(c.key)).slice(0, 8);
     return catalog
-      .filter((c) => !selectedKeys.has(c.key) && (c.key.includes(qKey) || nameKey(c.name).includes(qKey)))
+      .filter((c) => !selectedKeys.has(c.key) && (c.key.includes(qKey) || nameKey(c.name).includes(nameKey(query))))
       .slice(0, 8);
-  }, [catalog, qKey, selectedKeys]);
+  }, [catalog, qKey, query, selectedKeys]);
 
   const exactMatch = qKey ? catalog.some((c) => c.key === qKey) : true;
   const resolvedNewCat = newCat ?? (query.trim() ? guessCategory(query) : "autre");
@@ -258,7 +260,7 @@ export default function Dishes({
   const [copyingWeek, setCopyingWeek] = useState<string | null>(null);
   const formRef = useRef<HTMLElement>(null);
 
-  const selectedKeys = useMemo(() => new Set(draft.map((g) => nameKey(g.name))), [draft]);
+  const selectedKeys = useMemo(() => new Set(draft.map((g) => foodKey(g.name))), [draft]);
 
   // Toutes les semaines enregistrées avec au moins un plat (passées + autres semaines de l'horizon)
   const savedWeeks = useMemo(() => {
@@ -317,7 +319,7 @@ export default function Dishes({
   }
 
   function addToDraft(row: DraftRow) {
-    setDraft((prev) => (prev.some((x) => nameKey(x.name) === nameKey(row.name)) ? prev : [...prev, row]));
+    setDraft((prev) => (prev.some((x) => foodKey(x.name) === foodKey(row.name)) ? prev : [...prev, row]));
   }
 
   function loadInComposer(dishName: string, ings: DraftIngredient[]) {
@@ -629,7 +631,7 @@ function DishCard({
   const slot = state.slots.find((s) => s.id === dish.slot_id);
 
   const selectedKeys = useMemo(
-    () => new Set(ings.map((ing) => nameKey(state.items.find((x) => x.id === ing.item_id)?.name ?? ""))),
+    () => new Set(ings.map((ing) => foodKey(state.items.find((x) => x.id === ing.item_id)?.name ?? ""))),
     [ings, state.items],
   );
 

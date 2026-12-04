@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-  CATEGORIES, DEFAULT_STAPLES, MEALS, addDays as addDaysIso, dayLabel, dayName, fmtQty,
+  CATEGORIES, DEFAULT_STAPLES, MEALS, addDays as addDaysIso, dayLabel, dayName, fmtQty, foodKey,
   guessCategory, isCategory, isTheme, isWeekStart, nameKey, normalizeCategory,
   weekStartOf, weekdayOf,
   type Category, type WeekState,
@@ -223,6 +223,81 @@ export class Family extends DurableObject<Env> {
         }
       }
       this.sql.exec("INSERT INTO meta (key, value) VALUES ('memory_qty_backfilled', ?)", now());
+    }
+
+    // Fusion unique des doublons existants (ex. « Tomate » et « Tomates », « Œufs » et « Oeufs »)
+    if (!this.one("SELECT key FROM meta WHERE key = 'items_deduped_v1'")) {
+      this.dedupeAllWeeks();
+      this.sql.exec("INSERT INTO meta (key, value) VALUES ('items_deduped_v1', ?)", now());
+    }
+  }
+
+  /** Fusionne deux articles identiques d'une même semaine (quantités, plats et exclusions). */
+  mergeItems(keepId: string, dupId: string) {
+    if (keepId === dupId) return;
+    const keep = this.one("SELECT * FROM items WHERE id = ?", keepId);
+    const dup = this.one("SELECT * FROM items WHERE id = ?", dupId);
+    if (!keep || !dup) return;
+
+    // 1. Transfère et additionne les ingrédients de plats
+    const dupIngs = this.q("SELECT * FROM dish_ingredients WHERE item_id = ?", dupId);
+    for (const di of dupIngs) {
+      const existing = this.one("SELECT id, qty_per_person FROM dish_ingredients WHERE dish_id = ? AND item_id = ?", di.dish_id, keepId);
+      if (existing) {
+        const sumQty = Number(existing.qty_per_person ?? 0) + Number(di.qty_per_person ?? 0);
+        this.sql.exec("UPDATE dish_ingredients SET qty_per_person = ? WHERE id = ?", sumQty, existing.id);
+        this.sql.exec("UPDATE OR IGNORE exclusions SET ingredient_id = ? WHERE ingredient_id = ?", existing.id, di.id);
+        this.sql.exec("DELETE FROM exclusions WHERE ingredient_id = ?", di.id);
+        this.sql.exec("DELETE FROM dish_ingredients WHERE id = ?", di.id);
+      } else {
+        this.sql.exec("UPDATE dish_ingredients SET item_id = ? WHERE id = ?", keepId, di.id);
+      }
+    }
+
+    // 2. Fusionne les quantités manuelles, unités, état coché et source
+    const keepUnit = String(keep.unit ?? "");
+    const dupUnit = String(dup.unit ?? "");
+    const unit = keepUnit || dupUnit;
+    const keepQty = keep.quantity == null ? null : Number(keep.quantity);
+    const dupQty = dup.quantity == null ? null : Number(dup.quantity);
+    let quantity = keepQty;
+    let perPerson = bool(keep.per_person);
+    if (keepQty != null && dupQty != null && (!keepUnit || !dupUnit || keepUnit === dupUnit) && bool(keep.per_person) === bool(dup.per_person)) {
+      quantity = keepQty + dupQty;
+    } else if (keepQty == null && dupQty != null) {
+      quantity = dupQty;
+      perPerson = bool(dup.per_person);
+    }
+    const manual = bool(keep.manual) || bool(dup.manual) ? 1 : 0;
+    const checked = bool(keep.checked) && bool(dup.checked) ? 1 : 0;
+    const source = String(keep.source) === "courses" || String(dup.source) === "courses" ? "courses" : "placard";
+    const category = isCategory(keep.category) && keep.category !== "autre" ? keep.category : catOf(dup);
+
+    this.sql.exec(
+      "UPDATE items SET unit = ?, quantity = ?, per_person = ?, manual = ?, checked = ?, source = ?, category = ? WHERE id = ?",
+      unit, quantity, perPerson ? 1 : 0, manual, checked, source, category, keepId,
+    );
+    this.sql.exec("DELETE FROM items WHERE id = ?", dupId);
+  }
+
+  dedupeAllWeeks() {
+    for (const w of this.q("SELECT id FROM weeks")) {
+      const items = this.q("SELECT id, name FROM items WHERE week_id = ? ORDER BY created_at", w.id);
+      const byKey = new Map<string, string>();
+      for (const it of items) {
+        const k = foodKey(String(it.name));
+        const keepId = byKey.get(k);
+        if (keepId) this.mergeItems(keepId, String(it.id));
+        else byKey.set(k, String(it.id));
+      }
+    }
+    // Déduplique aussi ingredient_memory
+    const mems = this.q("SELECT * FROM ingredient_memory ORDER BY uses DESC, last_week DESC");
+    const seenMem = new Set<string>();
+    for (const m of mems) {
+      const k = foodKey(String(m.name));
+      if (seenMem.has(k)) this.sql.exec("DELETE FROM ingredient_memory WHERE name_key = ?", m.name_key);
+      else seenMem.add(k);
     }
   }
 
@@ -850,10 +925,11 @@ export class Family extends DurableObject<Env> {
   dishItem(wk: Row, g: Body, qtyPerPerson = 0): string {
     const name = str(g.name);
     const key = nameKey(name);
+    const fKey = foodKey(name);
     const unit = unitOf(g.unit);
     const saveDefault = g.save_default === true;
     const explicitCat = isCategory(g.category) ? g.category : undefined;
-    const existing = this.q("SELECT id, source, unit, category FROM items WHERE week_id = ?", wk.id).find((i) => nameKey(String(i.name)) === key);
+    const existing = this.q("SELECT id, source, unit, category FROM items WHERE week_id = ?", wk.id).find((i) => foodKey(String(i.name)) === fKey);
 
     if (existing) {
       if (String(existing.source) === "courses") this.sql.exec("UPDATE items SET checked = 0 WHERE id = ?", existing.id);
@@ -894,7 +970,8 @@ export class Family extends DurableObject<Env> {
   addItem(week: Row, b: Body): string {
     const name = str(b.name);
     const key = nameKey(name);
-    const dup = this.q("SELECT id, name, unit, category FROM items WHERE week_id = ?", week.id).find((i) => nameKey(String(i.name)) === key);
+    const fKey = foodKey(name);
+    const dup = this.q("SELECT id, name, unit, quantity, per_person, category FROM items WHERE week_id = ?", week.id).find((i) => foodKey(String(i.name)) === fKey);
     const qty = num(b.quantity);
     const unit = unitOf(b.unit);
     const perPerson = b.per_person === true || b.per_person === 1;
@@ -903,15 +980,24 @@ export class Family extends DurableObject<Env> {
 
     if (dup) {
       const f: Record<string, SqlStorageValue> = { manual: 1, checked: 0, source: src };
-      if (unit) f.unit = unit;
-      if (qty !== null) { f.quantity = qty; f.per_person = perPerson ? 1 : 0; }
+      const dupUnit = String(dup.unit ?? "");
+      if (unit && !dupUnit) f.unit = unit;
+      const dupQty = dup.quantity == null ? null : Number(dup.quantity);
+      if (qty !== null) {
+        if (dupQty !== null && (!dupUnit || !unit || dupUnit === unit) && bool(dup.per_person) === perPerson) {
+          f.quantity = dupQty + qty;
+        } else {
+          f.quantity = qty;
+          f.per_person = perPerson ? 1 : 0;
+        }
+      }
       if (explicitCat) f.category = explicitCat;
       this.patch("items", f, "id = ?", dup.id);
       this.remember(String(week.week_start), {
         name: String(dup.name),
         source: src,
-        unit: unit || String(dup.unit ?? ""),
-        quantity: qty,
+        unit: unit || dupUnit,
+        quantity: (f.quantity as number | null | undefined) ?? dupQty,
         qty_per_person: perPerson && qty ? qty : undefined,
         per_person: perPerson,
         category: explicitCat ?? catOf(dup),
@@ -1002,6 +1088,15 @@ export class Family extends DurableObject<Env> {
         if (typeof b.checked === "boolean") f.checked = b.checked ? 1 : 0;
         if (isCategory(b.category)) f.category = b.category;
         this.patch("items", f, "id = ? AND week_id = ?", id, w);
+        // Si le renommage correspond à un autre article déjà présent dans la semaine, on les fusionne
+        if (typeof f.name === "string") {
+          const fk = foodKey(f.name);
+          const same = this.q("SELECT id, name FROM items WHERE week_id = ? AND id != ?", w, id).find((r) => foodKey(String(r.name)) === fk);
+          if (same) {
+            this.mergeItems(String(same.id), id);
+            return;
+          }
+        }
         const it = this.one("SELECT * FROM items WHERE id = ?", id);
         if (!it) return;
         // Mémorise systématiquement tout changement de nom, catégorie, source, unité ou quantité

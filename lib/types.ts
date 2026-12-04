@@ -313,3 +313,25 @@ export function fmtAmount(q: number | null, unit: string): string {
 
 export const nameKey = (s: string) =>
   s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+
+/** Clé canonique d'un aliment pour fusionner les doublons (accents, œ/oe, apostrophes, singulier/pluriel). */
+export function foodKey(s: string): string {
+  const norm = s
+    .trim()
+    .toLowerCase()
+    .replace(/œ/g, "oe")
+    .replace(/æ/g, "ae")
+    .replace(/[’'`]/g, "'")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+  return norm
+    .split(" ")
+    .map((w) => {
+      if (w.length <= 3) return w;
+      if (/(?:eaux|aux|oux)$/.test(w)) return w.slice(0, -1);
+      if (w.endsWith("s") && !/(?:is|us|os|as)$/.test(w)) return w.slice(0, -1);
+      return w;
+    })
+    .join(" ");
+}
