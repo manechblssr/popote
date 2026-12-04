@@ -14,7 +14,7 @@ Application familiale mobile-first pour organiser les **plats**, le **planning s
 ## Notifications Telegram
 
 - **Validation manuelle** : bouton **« Valider la semaine et envoyer sur Telegram »** en fin de parcours (planning de la semaine validée + convives + liste des courses à acheter hors placard).
-- **Cron hebdomadaire automatique** : `[triggers] crons = ["0 14,15 * * 5"]` dans `worker/wrangler.toml`. Le Worker vérifie l'heure exacte `Europe/Paris` (`vendredi 16h00`, été comme hiver) et envoie **uniquement la semaine à venir qui démarre ce vendredi soir (vendredi soir → jeudi)**.
+- **Cron hebdomadaire automatique** : `[triggers] crons = ["0 14,15 * * FRI"]` dans `worker/wrangler.toml`. Le Worker vérifie l'heure exacte `Europe/Paris` (`vendredi 16h00`, été comme hiver) et envoie **uniquement la semaine à venir qui démarre ce vendredi soir (vendredi soir → jeudi)**.
 
 ## Variables d'environnement / Secrets Worker
 

@@ -20,9 +20,9 @@ head_sampling_rate = 1
 ALLOWED_ORIGINS = "https://manechblssr.github.io,http://manechblssr.github.io,https://manech.fun,https://www.manech.fun,http://localhost:3000,http://127.0.0.1:3000"
 
 # Vendredi 14 h et 15 h UTC = 16 h à Paris en été (CEST) et en hiver (CET)
-# Le Worker vérifie l'heure exacte Europe/Paris et envoie uniquement la semaine à venir (vendredi soir → jeudi).
+# Sur Cloudflare Workers, 5 = jeudi et 6/FRI = vendredi : on utilise explicitement FRI.
 [triggers]
-crons = ["0 14,15 * * 5"]
+crons = ["0 14,15 * * FRI"]
 
 [[durable_objects.bindings]]
 name = "FAMILY"
