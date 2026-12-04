@@ -23,26 +23,41 @@ export interface Env {
 /* ------------------------------------------------------------------ */
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const origin = req.headers.get("Origin") ?? "";
-    const allowed = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
-    const cors: Record<string, string> = allowed.includes(origin)
+    const origin = (req.headers.get("Origin") ?? "").trim();
+    const allowed = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const isAllowed = !origin || allowed.includes(origin.toLowerCase());
+    const reqHeaders = req.headers.get("Access-Control-Request-Headers");
+    const cors: Record<string, string> = origin && isAllowed
       ? {
           "Access-Control-Allow-Origin": origin,
-          "Access-Control-Allow-Headers": "Authorization, Content-Type",
+          "Access-Control-Allow-Headers": reqHeaders || "Authorization, Content-Type, Cache-Control, Pragma",
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
           "Access-Control-Max-Age": "86400",
           Vary: "Origin",
         }
-      : {};
+      : {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Headers": reqHeaders || "Authorization, Content-Type, Cache-Control, Pragma",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Max-Age": "86400",
+        };
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    if (new URL(req.url).pathname.startsWith("/internal/")) return new Response("Introuvable", { status: 404 });
+    if (new URL(req.url).pathname.startsWith("/internal/")) return new Response("Introuvable", { status: 404, headers: cors });
 
-    const stub = env.FAMILY.get(env.FAMILY.idFromName("family"));
-    const res = await stub.fetch(req);
-    if (res.webSocket) return res;
-    const out = new Response(res.body, res);
-    for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
-    return out;
+    try {
+      const stub = env.FAMILY.get(env.FAMILY.idFromName("family"));
+      const res = await stub.fetch(req);
+      if (res.webSocket) return res;
+      const out = new Response(res.body, res);
+      for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
+      return out;
+    } catch (e) {
+      console.error(JSON.stringify({ level: "error", component: "worker_entry", err: String(e) }));
+      return new Response(JSON.stringify({ error: "Erreur serveur, réessayez." }), {
+        status: 500,
+        headers: { "Content-Type": "application/json; charset=utf-8", ...cors },
+      });
+    }
   },
 
   // Déclenché chaque vendredi à 14 h et 15 h UTC : le Durable Object filtre 16 h exactes (Europe/Paris)
@@ -428,8 +443,9 @@ export class Family extends DurableObject<Env> {
   /* ---------------- Temps réel (WebSocket Hibernation) ---------------- */
   openSocket(req: Request) {
     if (req.headers.get("Upgrade") !== "websocket") return json({ error: "WebSocket attendu" }, 426);
-    const origin = req.headers.get("Origin");
-    if (origin && !this.env.ALLOWED_ORIGINS.split(",").map((s) => s.trim()).includes(origin)) return json({ error: "forbidden" }, 403);
+    const origin = (req.headers.get("Origin") ?? "").trim().toLowerCase();
+    const allowed = this.env.ALLOWED_ORIGINS.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (origin && allowed.length && !allowed.includes(origin)) return json({ error: "forbidden" }, 403);
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     pair[1].serializeAttachment({});
