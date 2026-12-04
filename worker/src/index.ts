@@ -929,14 +929,20 @@ export class Family extends DurableObject<Env> {
     const unit = unitOf(g.unit);
     const saveDefault = g.save_default === true;
     const explicitCat = isCategory(g.category) ? g.category : undefined;
+    const explicitSource = g.source === "courses" || g.source === "placard" ? g.source : undefined;
     const existing = this.q("SELECT id, source, unit, category FROM items WHERE week_id = ?", wk.id).find((i) => foodKey(String(i.name)) === fKey);
 
     if (existing) {
-      if (String(existing.source) === "courses") this.sql.exec("UPDATE items SET checked = 0 WHERE id = ?", existing.id);
+      const nextSource = explicitSource ?? String(existing.source);
+      if (explicitSource && explicitSource !== String(existing.source)) {
+        this.sql.exec("UPDATE items SET source = ? WHERE id = ?", explicitSource, existing.id);
+      }
+      if (nextSource === "courses") this.sql.exec("UPDATE items SET checked = 0 WHERE id = ?", existing.id);
       if (unit && (!String(existing.unit ?? "") || saveDefault)) this.sql.exec("UPDATE items SET unit = ? WHERE id = ?", unit, existing.id);
       if (explicitCat && (!String(existing.category ?? "") || saveDefault)) this.sql.exec("UPDATE items SET category = ? WHERE id = ?", explicitCat, existing.id);
       this.remember(String(wk.week_start), {
         name,
+        source: nextSource,
         unit: unit || String(existing.unit ?? ""),
         qty_per_person: qtyPerPerson > 0 ? qtyPerPerson : undefined,
         category: explicitCat ?? catOf(existing),
@@ -945,9 +951,10 @@ export class Family extends DurableObject<Env> {
       return String(existing.id);
     }
 
-    const mem = this.one("SELECT source, unit, category FROM ingredient_memory WHERE name_key = ?", key);
+    const mem = this.one("SELECT source, unit, category FROM ingredient_memory WHERE name_key = ?", key)
+      ?? this.q("SELECT name, source, unit, category FROM ingredient_memory").find((m) => foodKey(String(m.name)) === fKey);
     const staple = this.one("SELECT theme, unit FROM staples WHERE name_key = ?", key);
-    const defaultSource = g.source ? sourceOf(g.source) : mem ? sourceOf(mem.source) : staple?.theme === "epice" ? "placard" : "courses";
+    const defaultSource = explicitSource ?? (mem ? sourceOf(mem.source) : staple?.theme === "epice" ? "placard" : "courses");
     const finalUnit = unit || String(mem?.unit ?? staple?.unit ?? "");
     const finalCat = explicitCat ?? (mem ? catOf(mem) : guessCategory(name));
     const id = uuid();

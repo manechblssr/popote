@@ -95,6 +95,7 @@ function IngredientSearch({
   const [newQty, setNewQty] = useState("");
   const [newUnit, setNewUnit] = useState("g");
   const [newCat, setNewCat] = useState<Category | null>(null);
+  const [newInCourses, setNewInCourses] = useState(true);
 
   const qKey = foodKey(query);
   const matches = useMemo(() => {
@@ -131,7 +132,7 @@ function IngredientSearch({
       name: clean,
       qty_per_person: qty,
       unit: newUnit,
-      source: "courses",
+      source: newInCourses ? "courses" : "placard",
       category: resolvedNewCat,
       save_default: true,
       baseQty: qty,
@@ -140,6 +141,7 @@ function IngredientSearch({
     setQuery("");
     setNewQty("");
     setNewCat(null);
+    setNewInCourses(true);
     setOpen(false);
   }
 
@@ -209,6 +211,16 @@ function IngredientSearch({
                 >
                   {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
                 </select>
+              </div>
+              <div className="row-between">
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={newInCourses}
+                    onChange={(e) => setNewInCourses(e.target.checked)}
+                  />
+                  <span>À prendre dans les courses</span>
+                </label>
                 <button type="button" className="btn btn-primary btn-sm" onClick={createNew}>
                   <IconPlus size={15} /> Créer
                 </button>
@@ -439,6 +451,17 @@ export default function Dishes({
                         ))}
                       </select>
                       <span className="muted small">/ pers.</span>
+                      <label className="check-label" style={{ minHeight: "34px", fontSize: "0.84rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={g.source === "courses"}
+                          onChange={(e) => {
+                            const src = e.target.checked ? "courses" : "placard";
+                            setDraft((d) => d.map((x, j) => (j === i ? { ...x, source: src } : x)));
+                          }}
+                        />
+                        <span>Courses</span>
+                      </label>
                       {changed && (
                         <button
                           type="button"
@@ -736,6 +759,7 @@ function DishCard({
                   name={item.name}
                   qty={ing.qty_per_person}
                   unit={item.unit}
+                  inCourses={item.source === "courses"}
                   mutate={mutate}
                 />
               );
@@ -767,6 +791,7 @@ function EditableIngRow({
   name,
   qty,
   unit,
+  inCourses,
   mutate,
 }: {
   dishId: string;
@@ -775,6 +800,7 @@ function EditableIngRow({
   name: string;
   qty: number;
   unit: string;
+  inCourses: boolean;
   mutate: Mutate;
 }) {
   const [val, setVal] = useState(showQty(qty));
@@ -822,6 +848,14 @@ function EditableIngRow({
           ))}
         </select>
         <span className="muted small">/ pers.</span>
+        <label className="check-label" style={{ minHeight: "34px", fontSize: "0.84rem" }}>
+          <input
+            type="checkbox"
+            checked={inCourses}
+            onChange={(e) => mutate("item.update", { id: itemId, source: e.target.checked ? "courses" : "placard" })}
+          />
+          <span>Courses</span>
+        </label>
         <button
           type="button"
           className={savedDefault ? "save-default-btn on" : "save-default-btn"}
